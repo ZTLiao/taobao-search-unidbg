@@ -71,6 +71,10 @@ public class MtopHttpClient {
     @Autowired
     private MtopTokenManager tokenManager;
 
+    /** 短信登录态（可选）：登录后图片搜索注入 Cookie 带上登录态 */
+    @Autowired(required = false)
+    private LoginSession loginSession;
+
     public ApiResponse call(String api, String version, Map<String, Object> bizParams,
                             String backend, boolean simulate) {
         return call(api, version, bizParams, backend, simulate, null, null);
@@ -103,7 +107,9 @@ public class MtopHttpClient {
             long t = System.currentTimeMillis() / 1000;
             String utdid = human.sessionUtdid();
             String deviceId = human.sessionDeviceId();
-            String sid = human.sessionSid();
+            String sid = loginSession != null && !loginSession.mtopSid().isEmpty()
+                    ? loginSession.mtopSid() : human.sessionSid();
+            String uid = loginSession == null ? "" : loginSession.mtopUid();
             // rpc 后端会从真机同步设备身份，ttid 必须一起同步，保证签名 INPUT/form/header/data 同源
             String effTtid = human.effectiveTtid(ttid);
             boolean appMode = "app".equalsIgnoreCase(protocol);
@@ -111,22 +117,33 @@ public class MtopHttpClient {
             // needToken 只决定本客户端是否驱动「拿 token → 重算 sign → 重试」握手闭环
             String token = tokenManager.token();
             String cookie = tokenManager.cookie();
+            // 签名与请求头必须看到同一份 Cookie：token 握手 cookie + 短信登录 cookie。
+            String finalCookie = mergeCookie(cookie,
+                    loginSession != null && loginSession.hasCookie() ? loginSession.cookieHeader() : null);
 
             // 设备身份三要素：签名 payload 与 HTTP 头必须共用同一组值，
             // 否则 native x-sign 校验 utdid/deviceId 不一致 -> FAIL_SYS_ILLEGAL_SIGN
-            SignContext signCtx = new SignContext(utdid, deviceId, sid, "", effTtid,
+            SignContext signCtx = new SignContext(utdid, deviceId, sid, uid, effTtid,
                     "openappkey=DEFAULT_AUTH", "27", human.sessionLat(), human.sessionLng());
             Map<String, String> sign = signerRouter.sign(api, version, appKey, t, data,
-                    backend, token, cookie, signCtx);
+                    backend, token, finalCookie, signCtx);
             signMeta = extractMeta(sign);
 
             Map<String, String> params = buildParams(api, version, t, data, sign);
+            if (appMode) {
+                params.put("sid", sid == null ? "" : sid);
+                params.put("uid", uid);
+            }
             String traceId = human.traceId();
             Map<String, String> headers = human.headers(effTtid, utdid);
             for (Map.Entry<String, String> e : sign.entrySet()) {
                 if (e.getKey().startsWith("x-")) headers.put(e.getKey(), e.getValue());
             }
-            if (cookie != null && !cookie.isEmpty()) headers.put("Cookie", cookie);
+            if (finalCookie != null && !finalCookie.isEmpty()) headers.put("Cookie", finalCookie);
+            if (loginSession != null && loginSession.isLoggedIn()) {
+                // 已登录时 sid/uid 也应体现在签名上下文与头里，交由 signCtx 使用登录态 sid（若有）
+                log.debug("[{}] 携带登录态 Cookie keys={}", api, loginSession.cookieKeys());
+            }
 
             // App 协议（实测穿越 TMD 前置风控的关键形态）：
             //   POST {gateway}{api}/{v}/（无 query），参数全在 form body；
@@ -494,4 +511,24 @@ public class MtopHttpClient {
     }
 
     private static boolean notEmpty(String s) { return s != null && !s.trim().isEmpty(); }
+
+    /** 合并两个 Cookie 串，登录态字段覆盖 token 握手字段（同名以登录态为准） */
+    private static String mergeCookie(String a, String b) {
+        if (!notEmpty(a)) return notEmpty(b) ? b : null;
+        if (!notEmpty(b)) return a;
+        Map<String, String> jar = new LinkedHashMap<String, String>();
+        for (String part : a.split(";")) putCookie(jar, part);
+        for (String part : b.split(";")) putCookie(jar, part);  // b(登录态) 覆盖 a
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : jar.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+    private static void putCookie(Map<String, String> jar, String part) {
+        String p = part.trim();
+        int eq = p.indexOf('=');
+        if (eq > 0) jar.put(p.substring(0, eq).trim(), p.substring(eq + 1).trim());
+    }
 }

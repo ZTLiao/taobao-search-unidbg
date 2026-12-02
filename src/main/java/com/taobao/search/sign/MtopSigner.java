@@ -36,4 +36,17 @@ public interface MtopSigner {
                                      String data, String token, String cookie, SignContext ctx) {
         return sign(api, version, appKey, t, data, token, cookie);
     }
+
+    /**
+     * 登录 SDK 专用的 securitybody WUA（SG 20102）。只有 unidbg / 真机 RPC 后端能产出，
+     * 其他后端返回空串，由调用方决定是否降级。
+     */
+    default String wua(String timestamp, String appKey, int env) {
+        return "";
+    }
+
+    /** SG SafeToken 对设备令牌及其排序参数签名；不支持的后端返回空串。 */
+    default String deviceTokenSign(String key, java.util.Map<String, String> params) {
+        return "";
+    }
 }

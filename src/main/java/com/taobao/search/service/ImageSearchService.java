@@ -37,7 +37,10 @@ public class ImageSearchService {
     @Autowired(required = false)
     private NativeSearchClient nativeSearch;
 
-    /** 协议模式：native=App 原生 anetwork 栈 + 游客态（免登录）；h5/app=手工 HTTP form */
+    @Autowired
+    private ImageBusinessClient imageBusiness;
+
+    /** app-business=App 完整图片业务链；native=原生 MTOP；h5/app=手工 HTTP。 */
     @Value("${mtop.protocol:h5}")
     private String protocol;
 
@@ -46,6 +49,16 @@ public class ImageSearchService {
     private String allowedDir;
 
     public ApiResponse search(ImageSearchRequest req) {
+        if ("app-business".equalsIgnoreCase(protocol)) {
+            String fileBase64 = null;
+            if ((req.getImageBase64() == null || req.getImageBase64().isEmpty())
+                    && req.getImagePath() != null && !req.getImagePath().isEmpty()) {
+                fileBase64 = encodeFile(req.getImagePath());
+                if (fileBase64 == null) return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH,
+                        "app-business", "本地图片读取失败：检查 image.allowed-dir、路径和文件大小");
+            }
+            return imageBusiness.search(req, fileBase64);
+        }
         Map<String, Object> biz = buildParams(req);
         if (biz == null) {
             return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH, "local",

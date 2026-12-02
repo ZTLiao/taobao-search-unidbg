@@ -12,6 +12,7 @@ import com.github.unidbg.linux.android.dvm.DalvikModule;
 import com.github.unidbg.linux.android.dvm.DvmClass;
 import com.github.unidbg.linux.android.dvm.wrapper.DvmInteger;
 import com.github.unidbg.linux.android.dvm.DvmObject;
+import com.github.unidbg.linux.android.dvm.Jni;
 import com.github.unidbg.linux.android.dvm.StringObject;
 import com.github.unidbg.linux.android.dvm.VM;
 import com.github.unidbg.linux.android.dvm.array.ArrayObject;
@@ -46,6 +47,16 @@ public class SecurityGuardEngine {
 
     private static SecurityGuardEngine instance;
 
+    /**
+     * JNI 探针注入点：诊断用动态代理可在这里挂入，捕获 SG native 的全部 Java 回调。
+     * 生产环境保持 null，走 {@link TaobaoJni}。
+     */
+    private static volatile Jni jniOverride;
+
+    public static void setJniOverride(Jni jni) {
+        jniOverride = jni;
+    }
+
     private final AndroidEmulator emulator;
     private final VM vm;
     private final Module module;
@@ -57,6 +68,14 @@ public class SecurityGuardEngine {
     private final String sdkVersion = "6.8.261102";
 
     private volatile boolean initialized = false;
+
+    /** 诊断用：清空单例，便于 probe 切换 appKey 重建引擎。生产请勿调用。 */
+    public static synchronized void resetForProbe() {
+        if (instance != null && instance.emulator != null) {
+            try { instance.emulator.close(); } catch (Throwable ignore) { }
+        }
+        instance = null;
+    }
 
     public static synchronized SecurityGuardEngine getInstance(
             String soPath, String apkPath, String mainZipPath, String totemPath,
@@ -112,7 +131,8 @@ public class SecurityGuardEngine {
 
         File apk = new File(apkPath);
         vm = emulator.createDalvikVM(apk.exists() ? apk : null);
-        vm.setJni(new TaobaoJni());
+        Jni injected = jniOverride;
+        vm.setJni(injected == null ? new TaobaoJni() : injected);
         vm.setVerbose(verbose);
 
         DalvikModule dm = vm.loadLibrary(new File(soPath), true);
@@ -217,6 +237,12 @@ public class SecurityGuardEngine {
      */
     public synchronized Map<String, String> sign(String api, String version, String data,
                                                  String requestId, long t, SignContext ctx) {
+        // 关键：70102 期间 SG native 会通过 DeviceInfoCapturer.doCommandForString(135)
+        // 回调读取 UTDID，122/123 读包名与版本名。必须让 JNI 返回值与 payload 同源，
+        // 否则 SG 采集不到设备身份 -> x-sign 周期填充 + x-umt 全零。
+        TaobaoJni.configureDevice(ctx.getUtdid(), pkg, appVersion,
+                System.getProperty("sg.android-id", ""));
+
         ensureInitialized();
         String dataMd5 = md5(data);
         String payload = ctx.buildInput(appKey, dataMd5, t, api, version);
@@ -257,6 +283,121 @@ public class SecurityGuardEngine {
         return sign(api, version, data, requestId, System.currentTimeMillis() / 1000,
                 new SignContext("at88wsLQ2wUDACdd6tSLBrZ7", "", "", "", "", "", "27", "", ""));
     }
+
+    /**
+     * 登录 SDK 走 securitybody WUA 通道，而非 70102 x-sign。
+     *
+     * 精确参数顺序来自反编译：
+     *   SDK: SecurityGuardManagerWraper.getSecurityBodyOpen -> 
+     *        ISecurityBodyComponent.getSecurityBodyDataEx(String.valueOf(t), appkey, "", null, 4, env)
+     *   SG 插件 dex: C0082.getSecurityBodyDataEx ->
+     *        doCommand(20102, {str, str2, Integer(i), str3, m260(hashMap), Integer(i2)})
+     * 因此 native 六参数为：{毫秒时间戳, appKey, 4, "", "", env}。
+     * 旧实现的 env 放在下标 2、8 放在下标 5，是错误顺序，产出的 WUA 不会被登录风控认可。
+     */
+    public synchronized String getWua(String timestamp, String appKey, int env) {
+        ensureInitialized();
+        // m260(null) 返回空串；参数4 必须是 StringObject 而不是 HashMap 对象，
+        // 否则 native 会抛 DvmObject cannot be cast to StringObject。
+        DvmObject<?> ret;
+        try {
+            ret = doCommand(20102, new ArrayObject(
+                    new StringObject(vm, timestamp),       // 0 str: 毫秒时间戳
+                    new StringObject(vm, nz(appKey)),      // 1 str2: appKey
+                    DvmInteger.valueOf(vm, 4),             // 2 i: 固定 4
+                    new StringObject(vm, ""),              // 3 str3
+                    new StringObject(vm, ""),              // 4 m260(null)
+                    DvmInteger.valueOf(vm, env)));         // 5 i2: alimmsdk_env (生产 0)
+        } catch (Throwable t) {
+            log.warn("SG 20102 WUA 调用异常: {}", t.getMessage());
+            return "";
+        }
+        if (ret == null || ret.getValue() == null) return "";
+        Object v = ret.getValue();
+        // 20102 返回可能是 DvmObject 包装的 String，也可能直接是 String
+        if (v instanceof DvmObject) return String.valueOf(((DvmObject<?>) v).getValue());
+        return String.valueOf(v);
+    }
+
+    /**
+     * UMID 初始化链路（反编译 DeviceSecuritySDKImpl，2026-11-26）：
+     *   22303 setOnlineHost("ynuf.aliapp.org")  -> 设置 token 下发 host
+     *   22301 initUMID(env)                      -> 触发 native 生成/拉取 token
+     *   22302 getSecurityToken(env, true)        -> 读回 token（32/24 位，未就绪返回全零 24 位）
+     *
+     * 实测（UmidChainProbe）：unidbg 内 22301 返回 1、但 22302 恒为全零——
+     * 因为真机 token 由 native 自有 HTTP 桥向 ynuf.aliapp.org 拉取，属于 native
+     * 运行时态，Java 侧（SP/rootfs/UMID API）注入与 22301 均无法产出。
+     * 因此本方法保留完整链路调用，作为「链路已建立」的证据与探针入口；
+     * 若 native 某次真产出有效 token 则返回它，否则返回空串交给 config umt 兜底。
+     */
+    public synchronized String initUmidAndGetToken(int env, String onlineHost) {
+        ensureInitialized();
+        try {
+            doCommand(22303, new ArrayObject(new StringObject(vm, nz(onlineHost))));
+            DvmObject<?> init = doCommand(22301, new ArrayObject(DvmInteger.valueOf(vm, env)));
+            log.info("SG UMID 22301 init ret={}", init == null ? "null" : init.getValue());
+            DvmObject<?> tokenObj = doCommand(22302, new ArrayObject(
+                    DvmInteger.valueOf(vm, env), DvmBoolean.valueOf(vm, true)));
+            String token = tokenObj == null || tokenObj.getValue() == null
+                    ? "" : String.valueOf(tokenObj.getValue());
+            boolean valid = token.length() == 32 || (token.length() == 24 && !token.matches("0+"));
+            log.info("SG UMID 22302 token len={} valid={}", token.length(), valid);
+            return valid ? token : "";
+        } catch (Throwable t) {
+            log.warn("SG UMID 初始化链路异常: {}", t.getMessage());
+            return "";
+        }
+    }
+
+    /** AMDC 签名（反编译 C0136/C0146：ISecureSignatureComp.signRequest requestType=3 -> doCommand 10401）。
+     *  实测 unidbg：参数经 HashMap.keySet()/toArray() 完整传入后，native 抛 SecException(608)
+     *  —— 签名密钥材料属 native 运行时态，unidbg 无真机会话态时不可用。返回 null 表示不可用。 */
+    public synchronized String amdcSign(String input, String appKey, String authCode) {
+        ensureInitialized();
+        try {
+            java.util.LinkedHashMap<String, Object> map = new java.util.LinkedHashMap<String, Object>();
+            map.put("INPUT", input);
+            DvmObject<?> mapObj = vm.resolveClass("java/util/HashMap").newObject(map);
+            DvmObject<?> ret = doCommand(10401, new ArrayObject(
+                    mapObj,
+                    new StringObject(vm, nz(appKey)),
+                    DvmInteger.valueOf(vm, 3),            // requestType=3 HMAC-SHA1
+                    new StringObject(vm, nz(authCode)),
+                    DvmBoolean.valueOf(vm, true)));
+            return ret == null || ret.getValue() == null ? "" : String.valueOf(ret.getValue());
+        } catch (Throwable t) {
+            log.warn("SG AMDC 10401 签名异常: {}", t.getMessage());
+            return "";
+        }
+    }
+
+    /** AMDC secData 加密：doCommand(10601, [op=1(enc)/2(dec), alg=16, 1, appKey, data, authCode])。 */
+    public synchronized String amdcCrypt(int op, String appKey, String data, String authCode) {
+        ensureInitialized();
+        try {
+            com.github.unidbg.linux.android.dvm.array.ArrayObject args =
+                    new com.github.unidbg.linux.android.dvm.array.ArrayObject(
+                            DvmInteger.valueOf(vm, op),
+                            DvmInteger.valueOf(vm, 16),
+                            DvmInteger.valueOf(vm, 1),
+                            new StringObject(vm, nz(appKey)),
+                            new com.github.unidbg.linux.android.dvm.array.ByteArray(vm, data.getBytes("UTF-8")),
+                            new StringObject(vm, nz(authCode)));
+            DvmObject<?> ret = doCommand(10601, args);
+            return ret == null || ret.getValue() == null ? "" : String.valueOf(ret.getValue());
+        } catch (Throwable t) {
+            log.warn("SG AMDC 10601 crypt 异常: {}", t.getMessage());
+            return "";
+        }
+    }
+
+    /** 兼容旧探针：无 appKey 时按空串处理。生产请调用三参数版本。 */
+    public synchronized String getWua(String timestamp, int env) {
+        return getWua(timestamp, "", env);
+    }
+
+    private static String nz(String s) { return s == null ? "" : s; }
 
     private static String md5(String s) {
         try {

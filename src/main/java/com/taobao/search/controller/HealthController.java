@@ -2,6 +2,7 @@ package com.taobao.search.controller;
 
 import com.taobao.search.sign.MtopTokenManager;
 import com.taobao.search.sign.SignerRouter;
+import com.taobao.search.sign.UmidTokenSimulator;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,6 +33,9 @@ public class HealthController {
     @Autowired
     private MtopTokenManager tokenManager;
 
+    @Autowired
+    private UmidTokenSimulator umidSimulator;
+
     @GetMapping("/api/health")
     public Map<String, Object> health() {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -43,9 +47,11 @@ public class HealthController {
         m.put("gateway", gateway);
         m.put("token", tokenManager.status());
         m.put("unidbgEnabled", unidbgEnabled);
+        m.put("umidSimulator", umidSimulator.status());
         m.put("endpoints", new String[]{
                 "/api/search", "/api/suggest", "/api/image_search", "/api/image_search/path",
-                "/api/token", "/api/token/handshake", "/api/health"});
+                "/api/token", "/api/token/handshake", "/api/health",
+                "/api/umid/status", "/api/umid/reinit", "/api/umid/clear"});
         return m;
     }
 }

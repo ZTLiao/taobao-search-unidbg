@@ -3,6 +3,7 @@ package com.taobao.search.probe;
 import com.taobao.search.config.TaobaoConstants;
 import com.taobao.search.sign.SecurityGuardEngine;
 import com.taobao.search.sign.SignContext;
+import com.taobao.search.sign.SignHealth;
 
 import java.util.Map;
 
@@ -60,6 +61,10 @@ public class SignEngineRegression {
                     + (present ? " len=" + v.length() : " <<< MISSING"));
             ok &= present;
         }
+        // 不能只看四头存在：必须证明不是周期填充垃圾、x-umt 不是全零。
+        Map<String, Object> health = SignHealth.check(headers);
+        System.out.println("[REGRESSION] health=" + health);
+        ok &= Boolean.TRUE.equals(health.get("healthy"));
         System.out.println("[REGRESSION] RESULT=" + (ok ? "PASS" : "FAIL"));
         if (!ok) System.exit(1);
     }

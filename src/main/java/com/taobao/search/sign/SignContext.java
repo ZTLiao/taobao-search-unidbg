@@ -62,7 +62,12 @@ public class SignContext {
     public String getUtdid() { return utdid; }
     public String getDeviceId() { return deviceId; }
     public String getSid() { return sid; }
+    public String getUid() { return uid; }
+    public String getTtid() { return ttid; }
+    public String getExtdata() { return extdata; }
     public String getXFeatures() { return xFeatures; }
+    public String getLat() { return lat; }
+    public String getLng() { return lng; }
 
     private static String nz(String s) { return s == null ? "" : s; }
 }

@@ -19,6 +19,45 @@ public class TaobaoJni extends AbstractJni {
     public static final String PROCESS_NAME = "com.taobao.taobao";
     public static final String APK_PATH = "native/com.taobao.taobao.apk";
 
+    // ===== SG DeviceInfoCapturer 回调设备态 =====
+    // libsgmain 插件 dex 的 com/taobao/wireless/security/adapter/datacollection/DeviceInfoCapturer
+    // 把命令号映射到 Java 侧数据，其中 135=UTDevice.getUtdid、122=包名、123=versionName。
+    // 之前统一返回空串，SG 采集不到 UTDID -> 走降级填充路径 -> x-sign 周期垃圾 + x-umt 全零。
+    private static volatile String deviceUtdid = "";
+    private static volatile String devicePackage = PROCESS_NAME;
+    private static volatile String deviceVersion = "";
+    private static volatile String deviceAndroidId = "";
+
+    /** 由 SecurityGuardEngine 在每次 70102 前用当前 SignContext 同源设备态刷新。 */
+    public static void configureDevice(String utdid, String pkgName, String version, String androidId) {
+        deviceUtdid = utdid == null ? "" : utdid;
+        devicePackage = pkgName == null || pkgName.isEmpty() ? PROCESS_NAME : pkgName;
+        deviceVersion = version == null ? "" : version;
+        deviceAndroidId = androidId == null ? "" : androidId;
+    }
+
+    /**
+     * DeviceInfoCapturer.doCommandForString 命令号表（来源：libsgmain.so 内
+     * classes.dex jadx 反编译 DeviceInfoCapturer.java / C0113 / C0114 / C0119 / C0120）。
+     */
+    private static String deviceInfoString(int cmd) {
+        switch (cmd) {
+            case 0:    return "1";              // hasSystemFeature("android.hardware.wifi")
+            case 121:  return "";               // C0113.m359() -> 昵称(SP key_nick)，未登录为空
+            case 122:  return devicePackage;    // C0119.m375() -> context.getPackageName()
+            case 123:  return deviceVersion;    // C0119.m374() -> PackageInfo.versionName
+            case 126:  return "";               // C0113.m360(64) -> 昵称_64，未登录为空
+            case 130:  return deviceAndroidId;  // C0114.m363() -> Settings.Secure.android_id
+            case 135:  return deviceUtdid;      // C0120.m378() -> UTDevice.getUtdid(context)
+            case 146:  return "0";              // C0114.m365() -> 可用存储字节
+            case 147:  return "";               // C0113.m352() -> SecurityGuardManager.getGlobalUserData()
+            default:   return "";
+        }
+    }
+
+    private static final String DEVICE_INFO_SIG =
+            "com/taobao/wireless/security/adapter/datacollection/DeviceInfoCapturer->doCommandForString(I)Ljava/lang/String;";
+
     @Override
     public DvmObject<?> newObjectV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
         switch (signature) {
@@ -153,16 +192,36 @@ public class TaobaoJni extends AbstractJni {
         if (signature.startsWith("com/alibaba/wireless/security/securitybody/SecurityBodyAdapter->doAdapter")) {
             return new StringObject(vm, "");
         }
-        // 设备信息采集（静态路径）：空串探路
-        if (signature.startsWith("com/taobao/wireless/security/adapter/datacollection/DeviceInfoCapturer->doCommandForString")) {
-            return new StringObject(vm, "");
+        // 设备信息采集：按 libsgmain 插件 dex 的命令号表返回真实语义值
+        if (DEVICE_INFO_SIG.equals(signature)) {
+            int cmd = varArg.getIntArg(0);
+            String v = deviceInfoString(cmd);
+            if (Boolean.getBoolean("sg.trace.jni")) {
+                System.out.println("[SG_DEV] cmd=" + cmd + " -> " + v);
+            }
+            return new StringObject(vm, v);
+        }
+        // SPUtility2 SharedPreferences 读（C0113.m360 昵称缓存走这条）
+        if ("com/taobao/wireless/security/adapter/common/SPUtility2->readFromSPUnified(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
+            DvmObject<?> a1 = varArg.getObjectArg(1);
+            String key = a1 == null ? "" : String.valueOf(a1.getValue());
+            String v = SP_STORE.getOrDefault(key, "");
+            if (Boolean.getBoolean("sg.trace.sp")) {
+                System.out.println("[SG_SP] readFromSPUnified key=" + key + " hit=" + (!v.isEmpty()));
+            }
+            return new StringObject(vm, v);
         }
         // SPUtility2 读
         if (signature.startsWith("com/taobao/wireless/security/adapter/common/SPUtility2->")
                 && signature.contains("readFromFileUnifiedForNative")) {
             DvmObject<?> k = varArg.getObjectArg(0);
             String key = k == null ? "" : String.valueOf(k.getValue());
-            return new StringObject(vm, SP_STORE.getOrDefault(key, ""));
+            String v = SP_STORE.getOrDefault(key, "");
+            if (Boolean.getBoolean("sg.trace.sp")) {
+                System.out.println("[SG_SP] read key=" + key + " hit=" + (!v.isEmpty())
+                        + " len=" + v.length());
+            }
+            return new StringObject(vm, v);
         }
         return super.callStaticObjectMethod(vm, dvmClass, signature, varArg);
     }
@@ -187,7 +246,18 @@ public class TaobaoJni extends AbstractJni {
             // SO 内用它做计时/超时/反调试判断，返回墙上时钟会得到错误结果。
             case "android/os/SystemClock->elapsedRealtime()J":
                 return DvmLong.valueOf(vm, System.nanoTime() / 1_000_000L);
+            case "com/taobao/wireless/security/adapter/common/SPUtility2->readFromSPUnified(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;":
+                DvmObject<?> spk = vaList.getObjectArg(1);
+                return new StringObject(vm, spk == null ? "" : SP_STORE.getOrDefault(String.valueOf(spk.getValue()), ""));
             default:
+                if (DEVICE_INFO_SIG.equals(signature)) {
+                    int cmd = vaList.getIntArg(0);
+                    String v = deviceInfoString(cmd);
+                    if (Boolean.getBoolean("sg.trace.jni")) {
+                        System.out.println("[SG_DEV_V] cmd=" + cmd + " -> " + v);
+                    }
+                    return new StringObject(vm, v);
+                }
                 return super.callStaticObjectMethodV(vm, dvmClass, signature, vaList);
         }
     }
@@ -218,6 +288,13 @@ public class TaobaoJni extends AbstractJni {
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false; // 监控/全链路采集开关：模拟环境统一关闭
         }
+        if ("com/taobao/wireless/security/adapter/common/SPUtility2->saveToSPUnified(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Z".equals(signature)) {
+            DvmObject<?> k = varArg.getObjectArg(1), v = varArg.getObjectArg(2);
+            if (k != null && v != null) {
+                SP_STORE.put(String.valueOf(k.getValue()), String.valueOf(v.getValue()));
+            }
+            return true;
+        }
         return super.callStaticBooleanMethod(vm, dvmClass, signature, varArg);
     }
 
@@ -226,6 +303,13 @@ public class TaobaoJni extends AbstractJni {
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false;
         }
+        if ("com/taobao/wireless/security/adapter/common/SPUtility2->saveToSPUnified(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Z".equals(signature)) {
+            DvmObject<?> k = vaList.getObjectArg(1), v = vaList.getObjectArg(2);
+            if (k != null && v != null) {
+                SP_STORE.put(String.valueOf(k.getValue()), String.valueOf(v.getValue()));
+            }
+            return true;
+        }
         return super.callStaticBooleanMethodV(vm, dvmClass, signature, vaList);
     }
 
@@ -233,6 +317,17 @@ public class TaobaoJni extends AbstractJni {
     public boolean callBooleanMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false;
+        }
+        if ("java/util/Iterator->hasNext()Z".equals(signature)) {
+            Object it = dvmObject.getValue();
+            return it instanceof java.util.Iterator && ((java.util.Iterator<?>) it).hasNext();
+        }
+        if ("java/util/Map->containsKey(Ljava/lang/Object;)Z".equals(signature)
+                || "java/util/HashMap->containsKey(Ljava/lang/Object;)Z".equals(signature)) {
+            Object mapObj = dvmObject.getValue();
+            Object k = varArg.getObjectArg(0);
+            String key = k == null ? "" : String.valueOf(((DvmObject) k).getValue());
+            return mapObj instanceof java.util.Map && ((java.util.Map<?, ?>) mapObj).containsKey(key);
         }
         return super.callBooleanMethod(vm, dvmObject, signature, varArg);
     }
@@ -282,6 +377,14 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public int callIntMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
+        if ("java/util/Map->size()I".equals(signature)
+                || "java/util/HashMap->size()I".equals(signature)
+                || "java/util/Set->size()I".equals(signature)) {
+            Object v = dvmObject.getValue();
+            if (v instanceof java.util.Map) return ((java.util.Map<?, ?>) v).size();
+            if (v instanceof java.util.Collection) return ((java.util.Collection<?>) v).size();
+            return 0;
+        }
         if ("java/lang/StackTraceElement->getLineNumber()I".equals(signature)) {
             return 0;
         }
@@ -306,13 +409,21 @@ public class TaobaoJni extends AbstractJni {
                 return 0;
             case "com/alibaba/wireless/security/framework/utils/UserTrackMethodJniBridge->utAvaiable()I":
                 return 0; // UT 埋点不可用
+            case "com/taobao/wireless/security/adapter/umid/UmidAdapter->umidInitAdapter(I)I":
+                // 真机实现调用 UMIDComponent.initUMIDSync(env) 成功后返回 1。
+                // unidbg 里 UMID native 态由 10101/70102 链路自身累积，这里返回 1 表示已就绪。
+                return 1;
             default: {
                 if (signature.startsWith("com/taobao/wireless/security/adapter/common/SPUtility2->")
                         && signature.contains("saveToFileUnifiedForNative")) {
                     // (key, value, path, append?) -> 保存到内存 KV，返回 0 表示成功
                     DvmObject<?> k = varArg.getObjectArg(0), v = varArg.getObjectArg(1);
                     if (k != null && v != null) {
-                        SP_STORE.put(String.valueOf(k.getValue()), String.valueOf(v.getValue()));
+                        String sk = String.valueOf(k.getValue()), sv = String.valueOf(v.getValue());
+                        SP_STORE.put(sk, sv);
+                        if (Boolean.getBoolean("sg.trace.sp")) {
+                            System.out.println("[SG_SP] save key=" + sk + " len=" + sv.length());
+                        }
                     }
                     return 0;
                 }
@@ -327,6 +438,8 @@ public class TaobaoJni extends AbstractJni {
             case "com/uc2/crashsdk/JNIBridge->registerInfoCallback(Ljava/lang/String;IJI)I":
             case "com/alibaba/wireless/security/framework/utils/UserTrackMethodJniBridge->utAvaiable()I":
                 return 0;
+            case "com/taobao/wireless/security/adapter/umid/UmidAdapter->umidInitAdapter(I)I":
+                return 1;
             default: {
                 if (signature.startsWith("com/taobao/wireless/security/adapter/common/SPUtility2->")
                         && signature.contains("saveToFileUnifiedForNative")) {
@@ -407,8 +520,68 @@ public class TaobaoJni extends AbstractJni {
             // securitybody 无感风控组件：模拟环境返回空串让主流程继续
             return new StringObject(vm, "");
         }
-        // HashMap put/get：value 为真实 Map
-        if (signature.startsWith("java/util/HashMap->put(Ljava/lang/Object;Ljava/lang/Object;)")) {
+    // Map/Set 迭代链：10401 等 native 命令会遍历 paramMap.keySet()
+    if ("java/util/HashMap->keySet()Ljava/util/Set;".equals(signature)
+            || "java/util/Map->keySet()Ljava/util/Set;".equals(signature)) {
+        Object mapObj = dvmObject.getValue();
+        java.util.Set<?> keys = mapObj instanceof java.util.Map
+                ? ((java.util.Map<?, ?>) mapObj).keySet() : new java.util.LinkedHashSet<Object>();
+        return vm.resolveClass("java/util/Set").newObject(keys);
+    }
+    if ("java/util/HashMap->entrySet()Ljava/util/Set;".equals(signature)
+            || "java/util/Map->entrySet()Ljava/util/Set;".equals(signature)) {
+        Object mapObj = dvmObject.getValue();
+        java.util.Set<?> entries = mapObj instanceof java.util.Map
+                ? ((java.util.Map<?, ?>) mapObj).entrySet() : new java.util.LinkedHashSet<Object>();
+        return vm.resolveClass("java/util/Set").newObject(entries);
+    }
+    if ("java/util/Set->toArray()[Ljava/lang/Object;".equals(signature)
+            || "java/util/Collection->toArray()[Ljava/lang/Object;".equals(signature)) {
+        Object col = dvmObject.getValue();
+        java.util.Collection<?> c = col instanceof java.util.Collection
+                ? (java.util.Collection<?>) col : new java.util.ArrayList<Object>();
+        DvmObject<?>[] arr = new DvmObject<?>[c.size()];
+        int idx = 0;
+        for (Object o : c) {
+            if (o instanceof java.util.Map.Entry) {
+                arr[idx++] = vm.resolveClass("java/util/Map$Entry").newObject(o);
+            } else {
+                arr[idx++] = new StringObject(vm, String.valueOf(o));
+            }
+        }
+        return new ArrayObject(arr);
+    }
+    if ("java/util/Set->iterator()Ljava/util/Iterator;".equals(signature)
+            || "java/util/Collection->iterator()Ljava/util/Iterator;".equals(signature)) {
+        Object col = dvmObject.getValue();
+        java.util.Iterator<?> it = col instanceof java.util.Collection
+                ? ((java.util.Collection<?>) col).iterator() : new java.util.ArrayList<Object>().iterator();
+        return vm.resolveClass("java/util/Iterator").newObject(it);
+    }
+    if ("java/util/Iterator->next()Ljava/lang/Object;".equals(signature)) {
+        Object itObj = dvmObject.getValue();
+        if (itObj instanceof java.util.Iterator) {
+            Object n = ((java.util.Iterator<?>) itObj).next();
+            if (n instanceof java.util.Map.Entry) {
+                java.util.Map.Entry<?, ?> e = (java.util.Map.Entry<?, ?>) n;
+                return vm.resolveClass("java/util/Map$Entry").newObject(e);
+            }
+            return new StringObject(vm, String.valueOf(n));
+        }
+        return null;
+    }
+    if ("java/util/Map$Entry->getKey()Ljava/lang/Object;".equals(signature)) {
+        Object v = dvmObject.getValue();
+        Object k = v instanceof java.util.Map.Entry ? ((java.util.Map.Entry<?, ?>) v).getKey() : "";
+        return new StringObject(vm, String.valueOf(k));
+    }
+    if ("java/util/Map$Entry->getValue()Ljava/lang/Object;".equals(signature)) {
+        Object v = dvmObject.getValue();
+        Object val = v instanceof java.util.Map.Entry ? ((java.util.Map.Entry<?, ?>) v).getValue() : "";
+        return new StringObject(vm, String.valueOf(val));
+    }
+    // HashMap put/get：value 为真实 Map
+    if (signature.startsWith("java/util/HashMap->put(Ljava/lang/Object;Ljava/lang/Object;)")) {
             Object mapObj = dvmObject.getValue();
             if (mapObj instanceof java.util.Map) {
                 Object k = varArg.getObjectArg(0), v = varArg.getObjectArg(1);

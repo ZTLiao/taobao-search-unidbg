@@ -115,6 +115,16 @@ def main():
     sy_out = os.path.join(HERE, 'sg_syscall_hook_bundle.js')
     if os.path.exists(sy_src):
         build(sy_src, sy_out, 'SG syscall svc hook')
+    # 真机 WUA 动态调试：JNICLibrary 20102 hook + smssend 触发
+    wua_src = os.path.join(HERE, 'wua_dynamic_probe.js')
+    wua_out = os.path.join(HERE, 'wua_dynamic_probe_bundle.js')
+    if os.path.exists(wua_src):
+        build(wua_src, wua_out, 'WUA 动态调试')
+    # 真机 ground truth：只触发 App 自身 smssend，不装 hook（给桥接抓包用）
+    gt_src = os.path.join(HERE, 'trigger_login_no_hooks.js')
+    gt_out = os.path.join(HERE, 'trigger_login_no_hooks_bundle.js')
+    if os.path.exists(gt_src):
+        build(gt_src, gt_out, '真机登录请求触发（无 hook）')
 
 
 if __name__ == '__main__':

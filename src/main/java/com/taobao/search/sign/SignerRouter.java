@@ -16,6 +16,7 @@ import java.util.Map;
  *   h5      - 标准 H5 token 握手 + MD5 sign（自动获取有效 token，协议层可打通）
  *   rpc     - 转发到用户自建的 unidbg-server / 真机签名服务（app 私有 x-sign 来源）
  *   unidbg  - 本地补环境模拟 libsgmain（需 HOOK_GUIDE 补齐 JNI）
+ *   umid    - 模拟 initUMID -> XState -> x-umt 链路（x-sign 仍为 mock 占位）
  *   mock    - 离线确定性占位，用于联调 / 降级
  */
 @Component
@@ -26,6 +27,15 @@ public class SignerRouter {
 
     @Value("${search.sign-fallback:true}")
     private boolean fallback;
+
+    /**
+     * 拒绝垃圾 native 签名进入生产请求。
+     * unidbg 缺 UMID native 态时 70102 产出周期填充垃圾 x-sign + 全零 x-umt，
+     * 发到 acs 网关必被判 FAIL_SYS_ILEGEL_SIGN。开启后这类结果直接抛错并给出
+     * 切真机 RPC 的 hint，而不是静默降级 mock 让问题被掩盖。
+     */
+    @Value("${sign.health.reject-garbage:true}")
+    private boolean rejectGarbage;
 
     @Autowired
     private MockMtopSigner mockSigner;
@@ -38,6 +48,9 @@ public class SignerRouter {
 
     @Autowired(required = false)
     private UnidbgMtopSigner unidbgSigner;
+
+    @Autowired(required = false)
+    private UmidMtopSigner umidSigner;
 
     public Map<String, String> sign(String api, String version, String appKey, long t,
                                     String data, String requestedBackend) {
@@ -78,7 +91,14 @@ public class SignerRouter {
                         nativeHeaders.put("_h5_sign", "absent: " + e.getMessage());
                     }
                     nativeHeaders.put("_native_headers", String.valueOf(nativeHeaders.size()));
-                    return nativeHeaders;
+                    return enforceNativeHealth(nativeHeaders);
+                }
+                case "umid": {
+                    if (umidSigner == null) {
+                        throw new IllegalStateException("umid 模拟后端未启用");
+                    }
+                    return enforceNativeHealth(
+                            umidSigner.sign(api, version, appKey, t, data, token, cookie, ctx));
                 }
                 case "mock":
                 default:
@@ -93,6 +113,44 @@ public class SignerRouter {
             r.put("_fallback_from", b);
             return r;
         }
+    }
+
+    /**
+     * native 四头健康检查。rpc 由真机现场签名，天然合法，不在这里拦截；
+     * unidbg / umid 等本地模拟后端必须过检，垃圾签名不再流入网关。
+     */
+    private Map<String, String> enforceNativeHealth(Map<String, String> signHeaders) {
+        if (signHeaders == null) return signHeaders;
+        Map<String, Object> health = SignHealth.check(signHeaders);
+        signHeaders.put("_sign_health", String.valueOf(health.get("reason")));
+        boolean healthy = Boolean.TRUE.equals(health.get("healthy"));
+        if (healthy) return signHeaders;
+
+        String hint = String.valueOf(health.get("hint"));
+        if (rejectGarbage) {
+            throw new IllegalStateException("拒绝非法 native 签名 [" + health.get("reason")
+                    + "]：" + hint);
+        }
+        // 拒绝关闭时保留诊断标记，让调用方/网关响应能看到真实原因，而不是像正常签名
+        signHeaders.put("_sign_health_hint", hint);
+        return signHeaders;
+    }
+
+    /** 登录 SDK 的 securitybody WUA，按同一签名后端路由。 */
+    public String wua(String timestamp, String appKey, int env, String requestedBackend) {
+        String b = normalize(requestedBackend);
+        if ("unidbg".equals(b) && unidbgSigner != null) return unidbgSigner.wua(timestamp, appKey, env);
+        if ("rpc".equals(b)) return rpcSigner.wua(timestamp, appKey, env);
+        return "";
+    }
+
+    /** 用同一签名后端为设备令牌签名；无能力时返回空串，由调用方省略字段。 */
+    public String deviceTokenSign(String key, Map<String, String> params, String requestedBackend) {
+        if (key == null || key.isEmpty() || params == null || params.isEmpty()) return "";
+        String b = normalize(requestedBackend);
+        if ("rpc".equals(b)) return rpcSigner.deviceTokenSign(key, params);
+        if ("unidbg".equals(b) && unidbgSigner != null) return unidbgSigner.deviceTokenSign(key, params);
+        return "";
     }
 
     public String backendName(String requested) {
@@ -114,6 +172,9 @@ public class SignerRouter {
         if (unidbgSigner != null) {
             l.add("unidbg");
         }
+        if (umidSigner != null) {
+            l.add("umid");
+        }
         l.add("mock");
         return l;
     }
@@ -121,7 +182,8 @@ public class SignerRouter {
     private String normalize(String b) {
         String x = (b == null || b.trim().isEmpty()) ? defaultBackend : b.trim();
         x = x.toLowerCase(Locale.ROOT);
-        return ("h5".equals(x) || "rpc".equals(x) || "unidbg".equals(x) || "mock".equals(x))
+        return ("h5".equals(x) || "rpc".equals(x) || "unidbg".equals(x)
+                || "umid".equals(x) || "mock".equals(x))
                 ? x : "mock";
     }
 }

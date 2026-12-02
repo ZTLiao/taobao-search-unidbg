@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>淘宝 · 登录搜图</title>
+<style>
+  :root{
+    --orange:#ff5000; --orange-d:#e64600; --bg:#f5f5f5; --card:#fff;
+    --text:#1a1a1a; --sub:#888; --line:#eee; --ok:#0aad0a; --err:#e02e24; --warn:#ff9500;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+       background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased;padding-bottom:40px}
+  .top{background:linear-gradient(135deg,#ff7300,#ff5000);color:#fff;padding:22px 18px 30px}
+  .top h1{font-size:20px;font-weight:600}
+  .top p{font-size:12px;opacity:.9;margin-top:6px}
+  .wrap{max-width:480px;margin:-18px auto 0;padding:0 14px}
+  .card{background:var(--card);border-radius:14px;padding:20px 18px;margin-bottom:14px;
+        box-shadow:0 2px 14px rgba(0,0,0,.06)}
+  .card h2{font-size:15px;margin-bottom:16px;display:flex;align-items:center;gap:8px}
+  .card h2 .badge{font-size:11px;font-weight:400;color:var(--sub);background:#f7f7f7;
+                  padding:2px 8px;border-radius:10px}
+  label{display:block;font-size:12px;color:var(--sub);margin:12px 0 6px}
+  .row{display:flex;gap:8px}
+  input[type=text],input[type=tel]{flex:1;min-width:0;height:44px;border:1px solid var(--line);
+       border-radius:8px;padding:0 12px;font-size:15px;outline:none;background:#fafafa}
+  input:focus{border-color:var(--orange);background:#fff}
+  button{height:44px;border:none;border-radius:8px;background:var(--orange);color:#fff;
+         font-size:14px;font-weight:500;padding:0 16px;cursor:pointer;white-space:nowrap}
+  button:active{background:var(--orange-d)}
+  button:disabled{background:#d8d8d8;cursor:not-allowed}
+  button.ghost{background:#fff;color:var(--orange);border:1px solid var(--orange)}
+  .btn-block{width:100%;margin-top:18px;height:46px;font-size:15px}
+  .status{margin-top:14px;padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.6;display:none}
+  .status.show{display:block}
+  .status.ok{background:#eafbea;color:#0a7a0a}
+  .status.err{background:#fdecea;color:#c0392b}
+  .status.warn{background:#fff6e5;color:#a35c00}
+  .status.info{background:#f0f4ff;color:#3a5a98}
+  .hint{font-size:11px;color:var(--sub);margin-top:10px;line-height:1.6}
+  .step-num{display:inline-flex;width:20px;height:20px;background:var(--orange);color:#fff;
+            border-radius:50%;align-items:center;justify-content:center;font-size:12px}
+  .divider{height:1px;background:var(--line);margin:18px 0}
+  .upload{border:2px dashed #ddd;border-radius:10px;padding:22px;text-align:center;
+          color:var(--sub);font-size:13px;cursor:pointer;transition:.2s}
+  .upload:hover{border-color:var(--orange);color:var(--orange)}
+  .upload img{max-width:100%;max-height:200px;border-radius:8px;margin-top:10px;display:none}
+  .results{margin-top:14px;display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+  .item{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}
+  .item img{width:100%;height:120px;object-fit:cover;background:#f7f7f7;display:block}
+  .item .meta{padding:8px}
+  .item .title{font-size:11px;line-height:1.4;height:31px;overflow:hidden;color:#333}
+  .item .price{color:var(--orange);font-weight:600;font-size:14px;margin-top:4px}
+  .spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.4);
+        border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .pill{display:inline-block;font-size:11px;padding:3px 9px;border-radius:10px;margin-right:6px}
+  .pill.on{background:#eafbea;color:#0a7a0a}
+  .pill.off{background:#f2f2f2;color:#999}
+  code{font-size:11px;background:#f7f7f7;padding:2px 5px;border-radius:4px;word-break:break-all}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>淘宝 · 登录搜图</h1>
+  <p>纯客户端协议 · 手机号登录 · 拍立淘以图搜图</p>
+</div>
+
+<div class="wrap">
+  <!-- 状态卡 -->
+  <div class="card">
+    <h2><span class="step-num">0</span> 运行状态
+      <span class="badge" id="sigBadge">签名源：检测中…</span>
+    </h2>
+    <div>
+      <span class="pill" id="loginPill">登录态：未登录</span>
+      <span class="pill" id="smsSidPill" style="display:none">smsSid：—</span>
+      <button class="ghost" onclick="doAutologin()">验证/恢复会话</button>
+    </div>
+    <div class="hint" id="envHint">正在检测签名源与登录态…</div>
+  </div>
+
+  <!-- 登录卡 -->
+  <div class="card">
+    <h2><span class="step-num">1</span> 手机号登录 <span class="badge">app 网关 / 短信验证码</span></h2>
+    <label>地区与国际区号</label>
+    <div class="row">
+      <input type="text" id="countryCode" value="CN" maxlength="2" placeholder="地区，如 GB">
+      <input type="tel" id="phoneCode" value="86" maxlength="5" placeholder="区号，如 +44">
+    </div>
+    <label>手机号（不含国际区号）</label>
+    <div class="row">
+      <input type="tel" id="phone" placeholder="请输入本地手机号" maxlength="14">
+      <button class="ghost" id="btnCode" onclick="sendCode()">获取验证码</button>
+    </div>
+    <label>短信验证码</label>
+    <div class="row">
+      <input type="text" id="code" placeholder="请输入验证码" maxlength="8" inputmode="numeric">
+      <button id="btnLogin" onclick="doLogin()">登录</button>
+    </div>
+    <button class="btn-block ghost" onclick="injectCookie()">已有登录 Cookie？直接注入</button>
+    <button class="btn-block ghost" id="btnLogout" onclick="doLogout()">退出登录（先远端注销）</button>
+    <div id="loginStatus" class="status"></div>
+    <div class="hint">验证码将发送到你填写的手机号，请本人接收后填写。登录成功后自动进入搜图。</div>
+  </div>
+
+  <!-- 搜图卡 -->
+  <div class="card">
+    <h2><span class="step-num">2</span> 以图搜图 <span class="badge">拍立淘 · 登录后查询</span></h2>
+    <div class="upload" id="uploadBox" onclick="document.getElementById('file').click()">
+      <div id="uploadText">点击选择图片（本地上传）</div>
+      <img id="preview" alt="预览">
+    </div>
+    <input type="file" id="file" accept="image/*" style="display:none" onchange="onFile(event)">
+    <input type="text" id="imgUrl" placeholder="或粘贴图片 URL（可选）" style="width:100%;height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;margin-top:10px;font-size:13px">
+    <button class="btn-block" id="btnSearch" onclick="doSearch()">登录后搜图</button>
+    <div id="searchStatus" class="status"></div>
+    <div class="results" id="results"></div>
+  </div>
+</div>
+
+<script>
+let currentImage = null;   // {imageBase64} 或 {imageUrl}
+let smsSid = null;
+let smsTarget = null;
+
+const $ = id => document.getElementById(id);
+function show(id, msg, type){ const e=$(id); e.className='status show '+type; e.innerHTML=msg; }
+function hide(id){ $(id).className='status'; }
+
+async function api(path, opts){
+  const r = await fetch(path, Object.assign({headers:{'Content-Type':'application/json'}}, opts||{}));
+  return await r.json();
+}
+
+async function refreshStatus(){
+  try{
+    const st = await api('/api/login/status');
+    const d = st.data || {};
+    $('loginPill').textContent = '登录态：' + (d.loggedIn?'已登录':(d.hasCookie?'有Cookie':'未登录'));
+    $('loginPill').className = 'pill ' + (d.loggedIn?'on':'off');
+    const health = await api('/api/health');
+    const backends = (health.availableBackends||[]).join('/');
+    $('sigBadge').textContent = '签名源：' + backends;
+    $('envHint').innerHTML = '可用签名后端：<code>'+backends+'</code>。登录接口强制要求 app 私有签名；'
+      + '若仅 <code>unidbg</code> 可用，实测会返回 <code>ILEGEL_SIGN</code>（垃圾签名），需接入真机 frida 桥接（<code>rpc</code>）才能真正登录。';
+  }catch(e){ $('envHint').textContent='状态检测失败：'+e.message; }
+}
+refreshStatus();
+
+function phoneTarget(){
+  const phone=$('phone').value.trim(), phoneCode=$('phoneCode').value.trim().replace(/^\+/,''),
+    countryCode=$('countryCode').value.trim().toUpperCase();
+  if(!/^[A-Z]{2}$/.test(countryCode) || !/^[1-9]\d{0,3}$/.test(phoneCode)
+      || !/^\d{4,14}$/.test(phone) || phoneCode.length+phone.length>15
+      || (phoneCode==='86' && !/^1[3-9]\d{9}$/.test(phone))){
+    show('loginStatus','请填写地区标识、国际区号和不含区号的手机号','err'); return null;
+  }
+  return {phone,phoneCode,countryCode};
+}
+
+async function sendCode(){
+  const target=phoneTarget(); if(!target) return;
+  smsSid=null; smsTarget=null; $('smsSidPill').style.display='none';
+  const btn=$('btnCode'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>发送中';
+  hide('loginStatus');
+  try{
+    // App 在发码前先调用 prelogininfo；失败只提示，不阻断发码。
+    const pre = await api('/api/login/prelogin',{method:'POST',body:JSON.stringify(target)});
+    const preOk = !!(pre.ok && pre.data && pre.data.success);
+    if(pre.ok && pre.data && pre.data.needLogout==='true'){
+      await api('/api/login/logout',{method:'POST'});
+      await refreshStatus();
+    }
+    const r = await api('/api/login/send-code',{method:'POST',body:JSON.stringify(target)});
+    if(!r.ok){ show('loginStatus',r.error,'err'); return; }
+    const d=r.data||{};
+    if(d.success && d.smsSid){ smsSid=d.smsSid; smsTarget=JSON.stringify(target); $('smsSidPill').style.display='inline-block'; $('smsSidPill').textContent='smsSid：已关联当前号码'; }
+    const typ = d.success?'ok':(String(d.ret||'').includes('ILEGEL_SIGN')?'err':'warn');
+    show('loginStatus',
+      '<b>预检：</b>'+(preOk?'成功':'未成功（不阻断）')+'<br>'
+      +'<b>ret：</b><code>'+(d.ret||'无')+'</code><br><b>签名源：</b>'+(d.signBackend||'-')
+      +' · x-sign=<code>'+(d.xSignPreview||'-')+'</code><br><b>提示：</b>'+(d.hint||''), typ);
+  }catch(e){ show('loginStatus','请求失败：'+e.message,'err'); }
+  finally{ btn.disabled=false; btn.textContent='重新获取'; }
+}
+
+async function doLogin(){
+  const target=phoneTarget(), code=$('code').value.trim(); if(!target) return;
+  if(!smsSid || smsTarget!==JSON.stringify(target)){ show('loginStatus','请先为当前地区和号码成功获取验证码','err'); return; }
+  if(!/^\d{4,8}$/.test(code)){ show('loginStatus','请输入 4-8 位数字验证码','err'); return; }
+  const btn=$('btnLogin'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>登录中';
+  try{
+    const r=await api('/api/login/confirm',{method:'POST',body:JSON.stringify(Object.assign({},target,{code,smsSid}))});
+    if(!r.ok){ show('loginStatus',r.error,'err'); return; }
+    const d=r.data||{};
+    const typ=d.loggedIn?'ok':(String(d.ret||'').includes('ILEGEL_SIGN')?'err':'warn');
+    let extra='';
+    if(d.loggedIn && d.session && d.session.mtopSessionRegistered){ extra+='<br><b>会话：</b>已登记 MTOP sid/uid（未远端复验）'; }
+    if(d.actionType){ extra+='<br><b>动作：</b>'+d.actionType; }
+    if(d.loginPostUrl){ extra+='<br><b>后续页：</b><a href="'+d.loginPostUrl+'" target="_blank" rel="noopener">打开</a>'; }
+    if(d.punishUrl){
+      extra='<br><b>人机挑战：</b><a href="'+d.punishUrl+'" target="_blank" rel="noopener">打开 TMD/Baxia 验证页</a>'
+        + (d.bxuuid?'（bxuuid='+d.bxuuid.slice(0,12)+'…）':'')
+        + '<br><span style="color:var(--sub)">本人完成验证后，把浏览器中的 Cookie 粘到下方「注入 Cookie」再重试。</span>';
+    }
+    show('loginStatus','<b>ret：</b><code>'+(d.ret||'无')+'</code><br><b>登录：</b>'+(d.loggedIn?'成功':'失败')
+       +(d.cookieKeys&&d.cookieKeys.length?' · Cookie: '+d.cookieKeys.join(', '):'')
+      +'<br><b>提示：</b>'+(d.hint||'')+extra,typ);
+    await refreshStatus();
+    if(d.loginPostUrl){ try{ window.open(d.loginPostUrl,'_blank','noopener'); }catch(e){} }
+    if(d.loggedIn && !d.loginPostUrl){ setTimeout(()=>doSearch(),600); }
+  }catch(e){ show('loginStatus','请求失败：'+e.message,'err'); }
+  finally{ btn.disabled=false; btn.textContent='登录'; }
+}
+
+async function injectCookie(){
+  const ck = prompt('粘贴完整登录 Cookie（cookie2=...; unb=...; ...）：');
+  if(!ck) return;
+  const r=await api('/api/login/cookie',{method:'POST',body:JSON.stringify({cookie:ck})});
+  if(r.ok){ show('loginStatus','Cookie 已注入：'+(r.data.cookieKeys||[]).join(', '),'ok'); await refreshStatus(); }
+  else show('loginStatus',r.error,'err');
+}
+
+async function doAutologin(){
+  hide('loginStatus');
+  try{
+    const r=await api('/api/login/autologin',{method:'POST'});
+    if(!r.ok){ show('loginStatus',r.error,'err'); return; }
+    const d=r.data||{};
+    show('loginStatus','<b>自动登录：</b>'+(d.success?'成功':'未成功（不清本地凭据）')
+      +'<br><b>ret：</b><code>'+(d.ret||'无')+'</code><br><b>提示：</b>'+(d.hint||''),
+      d.success?'ok':'warn');
+    await refreshStatus();
+  }catch(e){ show('loginStatus','请求失败：'+e.message,'err'); }
+}
+
+async function doLogout(){
+  const btn=$('btnLogout'); btn.disabled=true;
+  try{
+    const r=await api('/api/login/logout',{method:'POST'});
+    if(!r.ok){ show('loginStatus',r.error,'err'); return; }
+    const d=r.data||{};
+    const typ=d.success?'ok':'warn';
+    const pre=d.precheck||{}, bye=d.logout||{};
+    show('loginStatus','<b>远端预检：</b><code>'+(pre.ret||pre.hint||'-')+'</code><br>'
+      +'<b>远端注销：</b><code>'+(bye.ret||bye.hint||d.error||'-')+'</code><br>'
+      +'<b>本地会话：</b>'+(d.localCleared?'已清除':'保留（远端未成功）'),typ);
+    await refreshStatus();
+  }catch(e){ show('loginStatus','请求失败：'+e.message,'err'); }
+  finally{ btn.disabled=false; }
+}
+
+function onFile(e){
+  const f=e.target.files[0]; if(!f) return;
+  const reader=new FileReader();
+  reader.onload=()=>{
+    const b64=String(reader.result).split(',')[1];
+    currentImage={imageBase64:b64};
+    $('preview').src=reader.result; $('preview').style.display='block';
+    $('uploadText').style.display='none'; $('imgUrl').value='';
+  };
+  reader.readAsDataURL(f);
+}
+
+async function doSearch(){
+  let payload=null;
+  if($('imgUrl').value.trim()) payload={imageUrl:$('imgUrl').value.trim(),human:false};
+  else if(currentImage) payload=Object.assign({human:false},currentImage);
+  else { show('searchStatus','请先选择图片或填写图片 URL','warn'); return; }
+  const btn=$('btnSearch'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>搜索中';
+  hide('searchStatus'); $('results').innerHTML='';
+  try{
+    const r=await api('/api/image_search',{method:'POST',body:JSON.stringify(payload)});
+    const d=r;
+    if(d.success && (d.items||[]).length){
+      show('searchStatus','搜索成功：'+d.items.length+' 个结果 · ret='+(d.ret||''),'ok');
+      $('results').innerHTML=d.items.map(it=>{
+        const img=it.picUrl||it.imageUrl||it.img||it.pic||'';
+        return '<div class="item">'+(img?'<img src="'+img+'" onerror="this.style.display=\'none\'">':'')
+          +'<div class="meta"><div class="title">'+(it.title||it.rawTitle||'')+'</div>'
+          +'<div class="price">¥'+(it.price||it.priceText||'')+'</div></div></div>';
+      }).join('');
+    }else{
+      show('searchStatus','<b>ret：</b><code>'+(d.ret||'无')+'</code><br><b>gatewayRet：</b>'+(d.gatewayRet||'-')
+        +'<br><b>提示：</b>'+(d.hint||'无结果'),'warn');
+    }
+  }catch(e){ show('searchStatus','请求失败：'+e.message,'err'); }
+  finally{ btn.disabled=false; btn.textContent='登录后搜图'; }
+}
+</script>
+</body>
+</html>

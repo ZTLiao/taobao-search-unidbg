@@ -3,16 +3,30 @@
 以开源 **[unidbg-server](https://github.com/cxapython/unidbg-server)**（SpringBoot 运行 unidbg 的经典骨架）为基础开发的独立工程，用于：
 
 1. 直接接口搜索（文本关键词）
-2. 传图识别（拍立淘 / 以图搜图）
+2. 传图识别（拍立淘 / 以图搜图）与 App 图片业务链调用
 3. 返回结构化响应结果
 4. 模拟人类操作请求（UA / 设备指纹 / 请求头 / 时序抖动，会话级稳定 utdid）
 5. **自动获取有效签名 token**：标准 H5 握手闭环（`_m_h5_tk` → `MD5(token&t&appKey&data)` → 带 Cookie 重发）
-6. 可插拔签名后端：`h5`（默认，自动握手）/ `rpc`（自建真机签名服务）/ `unidbg`（补环境）/ `mock`（离线）
+6. 可插拔签名后端：`h5`（默认，自动握手）/ `rpc`（自建真机签名服务）/ `unidbg`（补环境）/ `umid` / `mock`（离线）
+7. **纯客户端短信登录**：预登录 → 发码 → 验证码提交 → 自动登录 / Cookie BYO 注入，网页登录页见 `static/login.html`
+8. UMID / AMDC 设备态模拟与诊断端点
 
-配套文档：
-- 链路逆向：[`docs/CHAIN_ANALYSIS.md`](docs/CHAIN_ANALYSIS.md)
-- **token 握手与打通**：[`docs/TOKEN_HANDSHAKE.md`](docs/TOKEN_HANDSHAKE.md)
-- unidbg 补环境：[`docs/HOOK_GUIDE.md`](docs/HOOK_GUIDE.md)
+## 文档索引
+
+| 文档 | 主题 | 性质 |
+|---|---|---|
+| [`docs/CHAIN_ANALYSIS.md`](docs/CHAIN_ANALYSIS.md) | 首页搜索 / 拍立淘 smali 链路逆向 | 静态分析 |
+| [`docs/TOKEN_HANDSHAKE.md`](docs/TOKEN_HANDSHAKE.md) | **有效签名 token 获取、两套签名体系、排错** | 核心结论 |
+| [`docs/HOOK_GUIDE.md`](docs/HOOK_GUIDE.md) | unidbg 补环境完整研究日志（§28 为当前结论） | 研究日志 |
+| [`docs/LOGIN_CALL_CHAIN.md`](docs/LOGIN_CALL_CHAIN.md) | 短信登录调用链定位与服务端复刻状态 | 静态 + 动态 |
+| [`docs/LOGIN_OBSERVATION.md`](docs/LOGIN_OBSERVATION.md) | 本人真机登录只读观察记录 | 观察记录 |
+| [`docs/IMAGE_BUSINESS_PROBE.md`](docs/IMAGE_BUSINESS_PROBE.md) | App 图片业务链验证（尚未完成真实商品验收） | 实测记录 |
+| [`docs/OVERSEAS_EMAIL_LOGIN.md`](docs/OVERSEAS_EMAIL_LOGIN.md) | 海外版 / 邮箱登录实测（2026-12-02） | 实测记录 |
+| [`docs/OVERSEAS_SMS_LOGIN.md`](docs/OVERSEAS_SMS_LOGIN.md) | 海外手机号发码实测（地区未开放） | 实测记录 |
+| [`docs/MAINLAND_SMS_LOGIN.md`](docs/MAINLAND_SMS_LOGIN.md) | 中国大陆号码发码实测与滑块边界 | 实测记录 |
+| [`docs/TAOBAO_NUMBER_PROVIDERS.md`](docs/TAOBAO_NUMBER_PROVIDERS.md) | 测试号码供应商核验（无免费独占号码） | 调研 |
+
+> 登录实测文档的结论均为「发码成功但未取得有效 App 会话」，不要据此认为已可完成真实登录搜图。
 
 ---
 
@@ -56,25 +70,40 @@ taobao-search-unidbg/
 │   │   ├── MtopHttpClient.java     # ★ 请求构造 + token 握手重试闭环 + 响应诊断
 │   │   ├── HumanBehaviorSimulator.java
 │   │   ├── TextSearchService.java
-│   │   └── ImageSearchService.java
-│   ├── controller/                 # /api/... + /api/token 管理端点
+│   │   ├── ImageSearchService.java
+│   │   ├── ImageBusinessClient.java  # App 图片业务链（callback 语义）
+│   │   ├── LoginService.java / LoginSession.java
+│   │   └── AmdcDispatchClient.java
+│   ├── login/                      # LoginPhone / ClientLoginRequest / RealDeviceProfile
+│   ├── sign/                       # H5 / Rpc / Unidbg / Umid / Mock 签名器 + Router
+│   ├── controller/                 # /api/search, /api/login, /api/token, /api/umid, /api/amdc
 │   └── model/                      # DTO（含 token/cookie 注入字段、诊断字段）
 ├── src/main/resources/
 │   ├── application.properties
-│   └── native/arm64-v8a/           # libsgmain.so + libsgmainso-6.8.261102.so（从 APK 提取）
-└── docs/
+│   ├── static/login.html           # 纯客户端短信登录页
+│   └── native/
+│       ├── com.taobao.taobao.apk    # 官方 APK（91M，unidbg 签名）
+│       └── arm64-v8a/               # SG so + IDA i64（补充分析用）
+├── tools/                          # frida hook、IDA 分析、真机观察、号码/图片探针
+└── docs/                           # 见「文档索引」
 ```
+
+> `target/` 为 Maven 构建输出 + 研究证据目录（已 gitignore）。构建产物可随时重新生成；
+> 其中 `target/overseas-login/`、`target/real-device/`、`target/login-observation/` 等为文档引用的实测证据，清理时需保留。
 
 ## 三、构建与运行
 
-环境：JDK 8（Corretto）+ 内置 Maven，无需系统安装。
+环境：JDK 8+（`pom.xml` 设 `java.version=1.8`，JDK 8 / 17 均已验证）+ 内置 Maven 3.9.9，无需系统安装 Maven。
+将 `JAVA_HOME` 指向本机 JDK 根目录即可（Windows 用 `set JAVA_HOME=...`，macOS/Linux 用 `export`）。
 
 ```bash
 cd taobao-search-unidbg
-export JAVA_HOME=/Users/liaozetao/Library/Java/JavaVirtualMachines/corretto-1.8.0_452/Contents/HOME
+# macOS/Linux:
+export JAVA_HOME=/path/to/your/jdk
 export PATH=$JAVA_HOME/bin:$PATH
+# Windows (PowerShell): $env:JAVA_HOME = "C:\path\to\jdk"; $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
-./tools/maven/bin/mvn -s tools/settings.xml -DskipTests package
+tools/maven/bin/mvn -s tools/settings.xml -DskipTests package     # Windows: tools\maven\bin\mvn.cmd ...
 java -jar target/taobao-search-unidbg-1.0.0.jar
 ```
 
@@ -121,7 +150,34 @@ curl -X POST http://127.0.0.1:9090/api/token \
   -H 'Content-Type: application/json' -d '{"refresh":true}'                 # 作废+轮换设备
 ```
 
-`signBackend` 可用 `"h5"` / `"rpc"` / `"unidbg"` / `"mock"` 单次覆盖全局配置。
+`signBackend` 可用 `"h5"` / `"rpc"` / `"unidbg"` / `"umid"` / `"mock"` 单次覆盖全局配置。
+
+### 5. 纯客户端短信登录（app 网关 + app 私有签名）
+浏览器打开 `http://127.0.0.1:9090/login.html`，或直接调用：
+
+```bash
+curl http://127.0.0.1:9090/api/login/status
+curl -X POST http://127.0.0.1:9090/api/login/prelogin \
+  -H 'Content-Type: application/json' -d '{"phone":"138...","phoneCode":"86","countryCode":"CN"}'
+curl -X POST http://127.0.0.1:9090/api/login/send-code \
+  -H 'Content-Type: application/json' -d '{"phone":"138...","phoneCode":"86","countryCode":"CN"}'
+curl -X POST http://127.0.0.1:9090/api/login/confirm \
+  -H 'Content-Type: application/json' -d '{"phone":"138...","code":"123456","smsSid":"<网关返回>"}'
+curl -X POST http://127.0.0.1:9090/api/login/autologin
+curl -X POST http://127.0.0.1:9090/api/login/cookie \
+  -H 'Content-Type: application/json' -d '{"cookie":"cookie2=...; unb=...; ..."}'
+curl -X POST http://127.0.0.1:9090/api/login/logout
+```
+
+`confirm` 的 `sessionVerified` 恒为 `false`，必须由真实业务请求复核；网关 `bxpunish=1` 时返回 `punishUrl` / `bxuuid`，需本人完成滑块后把 Cookie 通过 `/api/login/cookie` 回填。配置见 `application.properties` 的 `login.*`（`login.sign-backend` 默认 `unidbg`，可切 `rpc`）。
+
+### 6. UMID / AMDC 诊断
+```bash
+curl http://127.0.0.1:9090/api/umid/status
+curl -X POST http://127.0.0.1:9090/api/umid/reinit
+curl -X POST http://127.0.0.1:9090/api/umid/clear
+curl -X POST http://127.0.0.1:9090/api/amdc/dispatch -H 'Content-Type: application/json' -d '{}'
+```
 
 ### 响应结构（含链路诊断）
 ```json
@@ -177,11 +233,23 @@ curl -X POST http://127.0.0.1:9090/api/search \
 | `h5` | `search.sign-backend=h5` | 默认。自动握手获取 token + 标准 MD5 sign |
 | `rpc` | `search.sign-backend=rpc` + `sign.rpc.url=http://.../api/sign` | 对接自建 unidbg-server / 真机 frida-rpc，拿 `x-sign` |
 | `unidbg` | `unidbg.enabled=true` + `search.sign-backend=unidbg` | **开箱可用**：官方 APK + SG so/图腾已打包进 jar（`SgPaths` 自动解压到临时目录）。`SecurityGuardEngine` 模拟 SG 启动（init 链 10102/10101/10103/10104 + 70102）出真机四头，天然绕过重打包自签名 1927。可用 `-Dunidbg.apkPath=` / `TAOBAO_APK` 覆盖 APK。详见 [`docs/HOOK_GUIDE.md`](docs/HOOK_GUIDE.md) |
+| `umid` | `search.sign-backend=umid` + `umid.sim.*` | UMID 模拟签名（`pinned` 模式可固定 token） |
 | `mock` | `search.sign-backend=mock` | 离线占位 / 降级 |
 
 `search.sign-fallback=true` 时，任一后端异常自动降级到 `mock`，并在 `signMeta._fallback_reason` 记录原因。
 
 ## 七、验证记录
+
+### 2026-12-02（登录 / 图片业务链实测）
+- 已实现纯客户端短信登录全链（prelogin / send-code / confirm / autologin / cookie / logout）与网页登录页，新增 UMID、AMDC 诊断端点。
+- 真机实测：中国大陆号码网关发码成功（返回 `smsSid`），但**未取得有效 App 会话**；海外手机号发码返回地区未开放，邮箱注册邮件发送成功但未登录。滑块验证需本人完成，未自动化绕过。详见登录实测文档。
+- 图片业务链完成 App 内调用与 HTTP 接入（`ImageBusinessClient`），`IMAGE_BUSINESS_PROBE.md` 标记「尚未完成真实商品结果验收」；`callback_timeout` 不能单独推断根因。
+- 号码供应商核验：未发现可长期独占且完全免费的来源；未购买新号码。
+
+### 2026-11-25 ~ 11-26（签名源与真机对照）
+- 新增 UMID 模拟、SignerRouter `umid` 后端、`umid.sim.*` 配置与回归探针。
+- 真机 SG 数据落到 `target/real-device/sg/`，补齐 rootfs 证伪「SG rootfs 可补齐」假设，结论记入 HOOK_GUIDE。
+- `target/wua_dynamic/wua_capture_20261126_161828.json` 捕获 6 条动态回调（3 类调用），用于对照 wua 参数。
 
 ### 2026-11-23（unidbg 内模拟 SG 启动，自包含打包）
 - 用户诉求：把 SG 安全验证代码整体复制进工程、模拟 app 启动做安全验证。**本项目即为此设计，`SecurityGuardEngine` 已实现**，本轮修复了跨机器/打包阻塞。
@@ -201,3 +269,12 @@ curl -X POST http://127.0.0.1:9090/api/search \
 - 完成首页文本搜索 / 拍立淘图片搜索的 smali 链路梳理，搭建 SpringBoot 工程骨架。
 - 真实网关测试：请求抵达网关，返回 `FAIL_SYS_TOKEN_EMPTY` / `RGV587_ERROR`（当时缺握手）。
 - 本地 mock 网关：成功解析分支验证通过。
+
+---
+
+## 八、仓库维护 / 清理规则
+
+- `target/`、`.idea/`、`*.jar`、`*.class` 已在 `.gitignore` 中；构建产物（jar / classes / test-classes / generated-* / maven-* / jna-tmp）随时可重新生成，已清理。
+- Python `__pycache__/` 与零字节占位图片不属于交付物，已清理；建议后续统一用 `find . -name __pycache__ -type d -prune -exec rm -rf {} +` 清理。
+- **不可清理**：`target/` 下文档引用的实测证据（`overseas-login/`、`real-device/`、`login-observation/`、`wua_dynamic/`、`image-business/`、`sgdex/`、`rootfs/`、`gradledex/`、`surefire-reports/` 及各 log/json）以及 `tools/` 中 study 脚本与 `docs/` 实测记录。
+- 操作任何真机登录 / 观察脚本前先读对应文档；只做只读观察，不自动发码、不自动过滑块、不使用非本人账号。

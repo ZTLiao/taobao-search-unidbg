@@ -299,7 +299,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self._body()
         try:
-            if self.path.startswith('/api/sign/mtop'):
+            if self.path.startswith('/api/login/wua'):
+                result = rpc_json('login_wua', json.dumps(body, ensure_ascii=False))
+            elif self.path.startswith('/api/login/device-token-sign'):
+                result = rpc_json('deviceTokenSign', json.dumps(body, ensure_ascii=False))
+            elif self.path.startswith('/api/sign/mtop'):
                 result = rpc_json('sign_by_mtop', json.dumps(body, ensure_ascii=False))
             elif self.path.startswith('/api/sign/native'):
                 result = rpc_json('native_sign', json.dumps(body, ensure_ascii=False))

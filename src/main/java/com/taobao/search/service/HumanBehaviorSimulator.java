@@ -1,5 +1,7 @@
 package com.taobao.search.service;
 
+import com.taobao.search.sign.UmidTokenSimulator;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -50,6 +52,19 @@ public class HumanBehaviorSimulator {
     @Value("${mtop.app-conf-v:0}")
     private String injectedAppConfV;
 
+    /** UMID 初始化链路模拟器：initUMID 成功回调 -> XState umt */
+    @Autowired(required = false)
+    private UmidTokenSimulator umidSimulator;
+
+    @Value("${umid.sim.app-key:${mtop.app-key:21646297}}")
+    private String umidAppKey = "21646297";
+    @Value("${umid.sim.env:0}")
+    private int umidEnv;
+    @Value("${umid.sim.auth-code:}")
+    private String umidAuthCode = "";
+    @Value("${umid.sim.instance-id:mtop}")
+    private String umidInstanceId = "mtop";
+
     private volatile String sessionUtdid;
     private volatile String sessionDeviceId;
     private volatile String sessionSid;
@@ -71,6 +86,9 @@ public class HumanBehaviorSimulator {
         sessionLat = injectedLat == null ? "" : injectedLat.trim();
         sessionLng = injectedLng == null ? "" : injectedLng.trim();
         sessionUmt = notEmpty(injectedUmt) ? injectedUmt.trim() : generateUmt();
+        // 按真机链路模拟 IUMIDComponent.initUMID()：成功后由回调写入 XState umt。
+        // RPC 同步设备态时会再调用 adoptRemoteUmt() 覆盖为真机真实值。
+        sessionUmt = initUmidToken(sessionUmt);
         sessionAppConfV = notEmpty(injectedAppConfV) ? injectedAppConfV.trim() : "0";
     }
 
@@ -126,7 +144,12 @@ public class HumanBehaviorSimulator {
         if (notEmpty(utdid)) sessionUtdid = utdid.trim();
         if (notEmpty(deviceId)) sessionDeviceId = deviceId.trim();
         if (sid != null) sessionSid = sid.trim();
-        if (notEmpty(umt)) sessionUmt = umt.trim();
+        if (notEmpty(umt)) {
+            sessionUmt = umt.trim();
+            // 真机 RPC 回传的 umt 等同于 native 回调成功后的 token，同步进模拟器缓存，
+            // 保证 x-umt 头、form umt 与签名上下文始终同源。
+            if (umidSimulator != null) umidSimulator.adoptRemoteUmt(sessionUmt);
+        }
         // ttid 必须同步：签名 INPUT 第9段、form ttid、搜索 data.ttid 三处必须同源。
         // 之前不同步导致「真机签名用 10.69 ttid，data 用旧 10.28 ttid」，服务端判定协议不一致。
         if (notEmpty(ttid)) sessionTtid = ttid.trim();
@@ -146,7 +169,32 @@ public class HumanBehaviorSimulator {
         sessionUtdid = generateUtdid();
         sessionDeviceId = generateDeviceId();
         sessionUmt = generateUmt();
+        if (umidSimulator != null) {
+            // 模拟清掉淘宝数据后重新 initUMID：pinned 模式仍取真机快照，derived 模式按新设备种子重算。
+            umidSimulator.clear();
+            sessionUmt = initUmidToken(sessionUmt);
+        }
         sessionUa = UAS[ThreadLocalRandom.current().nextInt(UAS.length)];
+    }
+
+    /** 显式重新 initUMID（模拟 App 冷启动/重新初始化），不改变 utdid/deviceId。 */
+    public String reinitUmid() {
+        sessionUmt = initUmidToken(sessionUmt);
+        return sessionUmt;
+    }
+
+    /** 显式清空 UMID 缓存（模拟清除淘宝数据），之后需 reinitUmid 才会重新产出 token。 */
+    public void clearUmid() {
+        if (umidSimulator != null) umidSimulator.clear();
+        sessionUmt = "";
+    }
+
+    /** 调用 UMID 模拟器完成 initUMID，并把结果作为会话 umt。 */
+    private String initUmidToken(String fallback) {
+        if (umidSimulator == null) return fallback;
+        String simulated = umidSimulator.init(umidAppKey, umidEnv, umidAuthCode, umidInstanceId,
+                sessionUtdid, sessionDeviceId, sessionTtid);
+        return notEmpty(simulated) ? simulated : fallback;
     }
 
     /** 32 字符 base64 占位 umt（真机形如 WiUB/mFLPG4qQgKiATYHzKeUIk+Xea2m，24 字节） */

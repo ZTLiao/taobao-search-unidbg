@@ -85,6 +85,11 @@ public class RpcMtopSigner implements MtopSigner {
             c.put("utdid", ctx.getUtdid());
             c.put("deviceId", ctx.getDeviceId());
             c.put("sid", ctx.getSid());
+            c.put("uid", ctx.getUid());
+            c.put("ttid", ctx.getTtid());
+            c.put("lat", ctx.getLat());
+            c.put("lng", ctx.getLng());
+            c.put("extdata", ctx.getExtdata());
             c.put("xFeatures", ctx.getXFeatures());
             body.put("ctx", c);
             body.put("input", ctx.buildInput(appKey, md5(data), t, api, version));
@@ -144,6 +149,94 @@ public class RpcMtopSigner implements MtopSigner {
         } catch (Exception e) {
             log.warn("RPC 签名失败: {}", e.getMessage());
             throw new RuntimeException("RPC 签名失败: " + e.getMessage(), e);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** 在真机 JNICLibrary 现场按 SG 20102 生成登录 WUA；失败不能用历史快照代替。 */
+    @Override
+    public String wua(String timestamp, String appKey, int env) {
+        if (url == null || url.trim().isEmpty()) throw new IllegalStateException("sign.rpc.url 未配置");
+        HttpURLConnection conn = null;
+        try {
+            java.net.URI u = new java.net.URI(url);
+            String base = u.getScheme() + "://" + u.getAuthority();
+            conn = (HttpURLConnection) new URL(base + "/api/login/wua").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            if (authToken != null && !authToken.trim().isEmpty())
+                conn.setRequestProperty("X-Auth-Token", authToken.trim());
+            Map<String, Object> request = new LinkedHashMap<String, Object>();
+            request.put("t", timestamp);
+            request.put("appKey", appKey);
+            request.put("env", env);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(JSON.toJSONString(request).getBytes("UTF-8"));
+            }
+            int status = conn.getResponseCode();
+            InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (in == null) throw new IllegalStateException("20102 返回空响应 HTTP " + status);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (InputStream stream = in) {
+                byte[] buf = new byte[2048];
+                int n;
+                while ((n = stream.read(buf)) != -1) bytes.write(buf, 0, n);
+            }
+            JSONObject result = JSON.parseObject(new String(bytes.toByteArray(), "UTF-8"));
+            if (status != 200 || result == null || result.getString("error") != null)
+                throw new IllegalStateException("真机 20102 失败 HTTP " + status + ": "
+                        + (result == null ? "empty" : result.getString("error")));
+            String wua = result.getString("wua");
+            if (wua == null || wua.isEmpty() || "null".equals(wua))
+                throw new IllegalStateException("真机 20102 未返回 WUA");
+            return wua;
+        } catch (Exception e) {
+            throw new IllegalStateException("真机 WUA 调用失败: " + e.getMessage(), e);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** 调用真机 SG SafeToken.signWithToken(key, TreeMap)，对应 AlibabaSecurityTokenService.sign。 */
+    @Override
+    public String deviceTokenSign(String key, Map<String, String> params) {
+        if (url == null || url.trim().isEmpty()) return "";
+        HttpURLConnection conn = null;
+        try {
+            java.net.URI u = new java.net.URI(url);
+            String base = u.getScheme() + "://" + u.getAuthority();
+            conn = (HttpURLConnection) new URL(base + "/api/login/device-token-sign").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            if (authToken != null && !authToken.trim().isEmpty())
+                conn.setRequestProperty("X-Auth-Token", authToken.trim());
+            Map<String, Object> request = new LinkedHashMap<String, Object>();
+            request.put("key", key);
+            request.put("params", params);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(JSON.toJSONString(request).getBytes("UTF-8"));
+            }
+            int status = conn.getResponseCode();
+            InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (in == null) return "";
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (InputStream stream = in) {
+                byte[] buf = new byte[2048];
+                int n;
+                while ((n = stream.read(buf)) != -1) bytes.write(buf, 0, n);
+            }
+            JSONObject result = JSON.parseObject(new String(bytes.toByteArray(), "UTF-8"));
+            return result == null ? "" : result.getString("sign");
+        } catch (Exception e) {
+            log.warn("设备令牌签名失败: {}", e.getMessage());
+            return "";
         } finally {
             if (conn != null) conn.disconnect();
         }

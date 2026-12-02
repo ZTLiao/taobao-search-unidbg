@@ -14583,6 +14583,44 @@ function invokeJnic(payload) {
 }
 
 rpc.exports = {
+  loginWua: function (payloadJson) {
+    var out = {};
+    try {
+      var payload = JSON.parse(payloadJson || '{}');
+      Java.perform(function () {
+        try {
+          var W = Java.use('com.ali.user.mobile.security.SecurityGuardManagerWraper');
+          var Long = Java.use('java.lang.Long');
+          var ts = Long.parseLong(String(payload.t));
+          var value = W.getSecurityBodyOpen(ts, String(payload.appKey || '21646297'));
+          out.wua = value === null ? '' : String(value);
+          out.t = String(payload.t);
+        } catch (e) { out.error = String(e); }
+      });
+    } catch (e) { out.error = String(e); }
+    return JSON.stringify(out);
+  },
+  /** SG SafeToken 设备令牌签名。payload: {key, params:{appKey,...}} */
+  deviceTokenSign: function (payloadJson) {
+    var out = {};
+    try {
+      var payload = JSON.parse(payloadJson || '{}');
+      Java.perform(function () {
+        try {
+          var svc = Java.use('com.ali.user.mobile.security.AlibabaSecurityTokenService');
+          var TreeMap = Java.use('java.util.TreeMap');
+          var tree = TreeMap.$new();
+          var params = payload.params || {};
+          Object.keys(params).forEach(function (k) {
+            tree.put(String(k), String(params[k]));
+          });
+          var sign = svc.sign(String(payload.key || ''), tree);
+          out.sign = sign === null ? '' : String(sign);
+        } catch (e) { out.error = String(e); }
+      });
+    } catch (e) { out.error = String(e); }
+    return JSON.stringify(out);
+  },
   /**
    * 免登录原生搜索：用 App 自己的 Mtop 实例 + MtopBuilder.syncRequest() 发请求。
    * 请求 100% 走 anetwork 原生协议栈（自动签名 + 原生请求形态），

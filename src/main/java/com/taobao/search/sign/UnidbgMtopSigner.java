@@ -34,6 +34,10 @@ public class UnidbgMtopSigner implements MtopSigner {
     @Value("${mtop.umt:}")
     private String deviceUmt;
 
+    /** UMID 模拟器：pinned/derived/remote 三种来源，优先于静态配置值。 */
+    @Autowired(required = false)
+    private UmidTokenSimulator umidSimulator;
+
     private volatile SecurityGuardEngine engine;
 
     private SecurityGuardEngine engine() {
@@ -59,6 +63,12 @@ public class UnidbgMtopSigner implements MtopSigner {
         return "unidbg";
     }
 
+    /** 登录 SDK 的 WUA：与 x-sign 共用同一个 SG 引擎实例，保证设备态同源。 */
+    @Override
+    public String wua(String timestamp, String appKey, int env) {
+        return engine().getWua(timestamp, appKey, env);
+    }
+
     @Override
     public Map<String, String> sign(String api, String version, String appKey, long t, String data) {
         // 无上下文时退化为兼容模式（仅链路自检用，生产请走带 SignContext 的重载）
@@ -78,12 +88,25 @@ public class UnidbgMtopSigner implements MtopSigner {
         Map<String, String> result = new HashMap<String, String>(headers);
         // 消除 x-umt 全零特征：SG 在无本地 token 时产出 0000...0000，
         // 用真机 umt 覆盖，保证 x-umt 头 == umt 头（真机二者同源）。
-        if (deviceUmt != null && !deviceUmt.trim().isEmpty()) {
+        String effectiveUmt = umidSimulator != null && umidSimulator.token() != null
+                ? umidSimulator.token() : deviceUmt;
+        if (effectiveUmt != null && !effectiveUmt.trim().isEmpty()) {
             String xUmt = result.get("x-umt");
             if (xUmt == null || xUmt.matches("0+")) {
-                result.put("x-umt", deviceUmt.trim());
-                log.debug("x-umt 全零已替换为真机 umt len={}", deviceUmt.trim().length());
+                result.put("x-umt", effectiveUmt.trim());
+                log.debug("x-umt 全零已由 UMID 模拟器替换为 umt source={} len={}",
+                        umidSimulator == null ? "config" : umidSimulator.status().get("source"),
+                        effectiveUmt.trim().length());
             }
+        }
+        // 关键：x-sign 是 native 用「未初始化的 UMID token」参与哈希算出来的，
+        // 事后只换 x-umt 头无法修复 x-sign（HOOK_GUIDE §28.4/28.5 实测）。
+        // 在这里显式标出健康结论，交给 SignerRouter 决定拒绝还是透传诊断。
+        Map<String, Object> health = SignHealth.check(result);
+        result.put("_sign_health", String.valueOf(health.get("reason")));
+        if (!Boolean.TRUE.equals(health.get("healthy"))) {
+            log.warn("unidbg 产出非法 native 签名 reason={} —— {}",
+                    health.get("reason"), health.get("hint"));
         }
         log.info("unidbg 签名完成 api={} utdid.len={} deviceId.len={} x-sign.len={} sgext.len={} wua.len={}",
                 api, c.getUtdid().length(), c.getDeviceId().length(),

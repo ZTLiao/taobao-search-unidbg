@@ -133,6 +133,20 @@
     </dependencies>
 
     <build>
+        <!-- IDA 分析数据库（.id0/.id1/.id2/.nam/.til）是逆向中间产物，非运行时依赖；
+             且会被 IDA 进程锁定，显式排除，避免 maven-resources 复制时失败。 -->
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <excludes>
+                    <exclude>**/*.id0</exclude>
+                    <exclude>**/*.id1</exclude>
+                    <exclude>**/*.id2</exclude>
+                    <exclude>**/*.nam</exclude>
+                    <exclude>**/*.til</exclude>
+                </excludes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
