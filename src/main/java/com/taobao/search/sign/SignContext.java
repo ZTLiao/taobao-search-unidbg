@@ -21,6 +21,7 @@ public class SignContext {
     private final String xFeatures;   // 如 27 / 1051
     private final String lat;         // 纬度，无则空
     private final String lng;         // 经度，无则空
+    private String umt = "";          // 设备 umt（仅用于覆盖 native buildParams 输出，不进入 INPUT）
 
     public SignContext(String utdid, String deviceId, String sid, String uid, String ttid,
                        String extdata, String xFeatures, String lat, String lng) {
@@ -68,6 +69,13 @@ public class SignContext {
     public String getXFeatures() { return xFeatures; }
     public String getLat() { return lat; }
     public String getLng() { return lng; }
+    public String getUmt() { return umt; }
+
+    /** 附加设备 umt，供 RPC 签名回传时统一覆盖 form/x-umt。 */
+    public SignContext withUmt(String value) {
+        this.umt = nz(value);
+        return this;
+    }
 
     private static String nz(String s) { return s == null ? "" : s; }
 }

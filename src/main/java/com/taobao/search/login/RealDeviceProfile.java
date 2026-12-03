@@ -7,12 +7,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 /**
- * 真机 App 登录链路抓包快照。
+ * 设备画像（模拟设备或真机抓包快照）。
  *
- * 来源：tools/capture_login_chain.py + tools/frida/capture_login_chain.js
- * hook 真机 LoginComponent / MTOPWrapper / InnerProtocolParamBuilderImpl 后落盘的
- * target/real-device/login_send_capture.json + login_baseline.json，
- * 由同目录 profile.json 汇总。加载此 profile 后，服务端请求的设备态与真机同源。
+ * 默认文件由 tools/generate_simulated_device.py 生成到 config/simulated-device.json，
+ * 与 config/simulated-device.properties 同源；登录与搜索的 UA/机型/身份统一从这里读取。
+ * 历史上也可指向 tools/capture_login_chain.py 产出的 target/real-device/profile.json。
  */
 public class RealDeviceProfile {
 
@@ -25,6 +24,8 @@ public class RealDeviceProfile {
     public String sdkVersion;
     public String deviceModel;
     public String deviceBrand;
+    /** 完整 mtopsdk UA；缺省时由 brand/model/osVersion 拼装。 */
+    public String appUa;
     /** loginInfo.deviceName 中的 Build.BRAND，可与 riskControlInfo.deviceBrand 不同。 */
     public String loginDeviceBrand;
     public String screenSize;
@@ -50,7 +51,7 @@ public class RealDeviceProfile {
     public String xFeatures;
     public String appConfV;
     public String extdata;
-    // 真机 buildParams form 里携带的 SG 四头（x-gst 由独立命令产出，不在 70102 返回值中）
+    // 历史抓包字段，仅供离线对照；在线请求不得用这些旧值覆盖当次签名结果。
     public String xgst;
     public String miniWua;
     public String sgext;

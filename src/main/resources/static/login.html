@@ -23,7 +23,7 @@
                   padding:2px 8px;border-radius:10px}
   label{display:block;font-size:12px;color:var(--sub);margin:12px 0 6px}
   .row{display:flex;gap:8px}
-  input[type=text],input[type=tel]{flex:1;min-width:0;height:44px;border:1px solid var(--line);
+  input[type=text],input[type=tel],input[type=password]{flex:1;min-width:0;height:44px;border:1px solid var(--line);
        border-radius:8px;padding:0 12px;font-size:15px;outline:none;background:#fafafa}
   input:focus{border-color:var(--orange);background:#fff}
   button{height:44px;border:none;border-radius:8px;background:var(--orange);color:#fff;
@@ -55,6 +55,17 @@
   .spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.4);
         border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
   @keyframes sp{to{transform:rotate(360deg)}}
+  .tabs{display:flex;gap:6px;margin-bottom:14px}
+  .tabs button{flex:1;height:36px;background:#f7f7f7;color:#555;font-size:12px}
+  .tabs button.on{background:var(--orange);color:#fff}
+  .altBox{display:none}
+  .altBox.on{display:block}
+  .qr{text-align:center;margin-top:12px}
+  .qr img{width:200px;height:200px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fff}
+  .mono{font-family:ui-monospace,Consolas,monospace;font-size:11px;word-break:break-all;
+        background:#f7f7f7;border-radius:6px;padding:8px;max-height:90px;overflow:auto}
+  textarea{width:100%;min-height:72px;border:1px solid var(--line);border-radius:8px;
+           padding:8px 10px;font-size:12px;font-family:ui-monospace,Consolas,monospace;outline:none}
   .pill{display:inline-block;font-size:11px;padding:3px 9px;border-radius:10px;margin-right:6px}
   .pill.on{background:#eafbea;color:#0a7a0a}
   .pill.off{background:#f2f2f2;color:#999}
@@ -105,6 +116,59 @@
     <div class="hint">验证码将发送到你填写的手机号，请本人接收后填写。登录成功后自动进入搜图。</div>
   </div>
 
+  <!-- 其他登录方式 -->
+  <div class="card">
+    <h2><span class="step-num">1+</span> 其他登录方式 <span class="badge">密码 / 扫码 / 人脸 / H5</span></h2>
+    <div class="tabs">
+      <button class="on" onclick="switchAlt('pwd')" id="tabPwd">密码</button>
+      <button onclick="switchAlt('qr')" id="tabQr">扫码</button>
+      <button onclick="switchAlt('face')" id="tabFace">人脸</button>
+      <button onclick="switchAlt('h5')" id="tabH5">H5/UCC</button>
+    </div>
+
+    <div class="altBox on" id="boxPwd">
+      <label>淘宝账号（手机号或邮箱）</label>
+      <input type="text" id="pwdLoginId" placeholder="手机号 / 邮箱">
+      <label>密码（仅本机 RSA 加密后转发）</label>
+      <div class="row">
+        <input type="password" id="pwdValue" placeholder="登录密码" autocomplete="off">
+        <button id="btnPwd" onclick="doPassword()">登录</button>
+      </div>
+      <div class="hint">密码不会落盘；加密公钥取自 App 内置 RSAKey，由淘宝网关解密校验。</div>
+    </div>
+
+    <div class="altBox" id="boxQr">
+      <button class="btn-block ghost" id="btnQrStart" onclick="startQr()">生成登录二维码</button>
+      <div class="qr"><img id="qrImg" alt="登录二维码" style="display:none"><div id="qrTip" class="hint"></div></div>
+      <button class="btn-block ghost" id="btnQrCancel" onclick="cancelQr()" style="display:none">停止轮询</button>
+      <div class="hint">用已登录的淘宝 App 扫码并确认。轮询由本页按网关间隔发起，服务端不阻塞。</div>
+    </div>
+
+    <div class="altBox" id="boxFace">
+      <button class="btn-block ghost" onclick="startFace()">获取人脸验证 token</button>
+      <div id="faceInfo" style="display:none;margin-top:10px">
+        <label>rpToken（交给官方人脸 SDK 消费）</label>
+        <div class="mono" id="faceRp"></div>
+        <label>loginToken / scene（验证成功后回来提交）</label>
+        <input type="text" id="faceToken" placeholder="loginToken">
+        <input type="text" id="faceScene" placeholder="scene" style="margin-top:6px">
+        <button class="btn-block" onclick="confirmFace()">已完成人脸，继续登录</button>
+      </div>
+      <div class="hint">活体采集仍由淘宝/支付宝官方 SDK 完成；本服务只取 token 并提交结果。没有 SDK 时可在官方 App 的同场景验证后回填。</div>
+    </div>
+
+    <div class="altBox" id="boxH5">
+      <label>官方验证页（若本次响应给出）</label>
+      <div id="h5Links" class="hint">暂无后续链接。短信/密码/扫码/人脸返回 H5/UCC 分支时会显示。</div>
+      <label>验证完成后的回跳 URL</label>
+      <textarea id="h5Callback" placeholder="粘贴 com.ali.user.sdk.webview.result?...&token=...&actionType=testAccountSso 或 https://... 完整地址"></textarea>
+      <button class="btn-block" onclick="continueH5()">提交回调并继续登录</button>
+      <div class="hint">官方 H5 最后常跳到 com.ali.user.sdk.webview.result（浏览器可能显示打不开），地址栏整段复制回来即可。服务端按 actionType=testAccountSso / unityTrustLogin 调 unifyssotokenlogin。</div>
+    </div>
+
+    <div id="altStatus" class="status"></div>
+  </div>
+
   <!-- 搜图卡 -->
   <div class="card">
     <h2><span class="step-num">2</span> 以图搜图 <span class="badge">拍立淘 · 登录后查询</span></h2>
@@ -116,7 +180,10 @@
     <input type="text" id="imgUrl" placeholder="或粘贴图片 URL（可选）" style="width:100%;height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;margin-top:10px;font-size:13px">
     <button class="btn-block" id="btnSearch" onclick="doSearch()">登录后搜图</button>
     <div id="searchStatus" class="status"></div>
+    <div class="hint" id="searchHint">原生拍立淘需要 App 登录态；未登录会返回 <code>LOGIN_REQUIRED</code>。
+      <button class="ghost" style="height:30px;margin-left:6px" onclick="switchAlt('qr');document.getElementById('boxQr').scrollIntoView({behavior:'smooth'})">先用扫码登录</button></div>
     <div class="results" id="results"></div>
+    <button class="btn-block ghost" id="btnMore" onclick="doSearch(searchPage+1)" style="display:none">下一页</button>
   </div>
 </div>
 
@@ -124,6 +191,8 @@
 let currentImage = null;   // {imageBase64} 或 {imageUrl}
 let smsSid = null;
 let smsTarget = null;
+let searchPage = 1;
+let searchPayload = null;
 
 const $ = id => document.getElementById(id);
 function show(id, msg, type){ const e=$(id); e.className='status show '+type; e.innerHTML=msg; }
@@ -132,6 +201,42 @@ function hide(id){ $(id).className='status'; }
 async function api(path, opts){
   const r = await fetch(path, Object.assign({headers:{'Content-Type':'application/json'}}, opts||{}));
   return await r.json();
+}
+function esc(s){
+  return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function switchAlt(name){
+  for(const n of ['pwd','qr','face','h5']){
+    $('box'+n[0].toUpperCase()+n.slice(1)).className='altBox'+(n===name?' on':'');
+    $('tab'+n[0].toUpperCase()+n.slice(1)).className=(n===name?'on':'');
+  }
+  hide('altStatus');
+}
+function urlLink(url,label){
+  if(!url) return '';
+  const safe=/^https:\/\//i.test(url) || /^(taobao:|alipay:|com\.ali\.)/i.test(url);
+  const text=esc(label||url);
+  return safe
+    ? '<a href="'+esc(url)+'" target="_blank" rel="noopener">'+text+'</a>'
+    : '<code>'+esc(url)+'</code>';
+}
+function showH5(d){
+  const links=[];
+  if(d.loginPostUrl) links.push(urlLink(d.loginPostUrl,'打开登录后续页'));
+  if(d.h5Url) links.push(urlLink(d.h5Url,'打开 H5 验证页'));
+  if(links.length){
+    $('h5Links').innerHTML=links.join(' · ')+'<br><span style="color:var(--sub)">完成后把最终回跳 URL 粘到下方。</span>';
+    switchAlt('h5');
+  }
+}
+function altOutcome(d){
+  if(d.loginPostUrl||d.h5Url) showH5(d);
+  const typ=d.loggedIn?'ok':(String(d.ret||'').includes('ILEGEL_SIGN')?'err':'warn');
+  show('altStatus','<b>ret：</b><code>'+esc(d.ret||'无')+'</code><br><b>登录：</b>'
+    +(d.loggedIn?'成功':'未成功')+(d.actionType?' · 动作='+esc(d.actionType):'')
+    +'<br><b>提示：</b>'+esc(d.hint||''),typ);
+  refreshStatus();
+  if(d.loggedIn && !d.loginPostUrl && !d.h5Url) setTimeout(()=>doSearch(),600);
 }
 
 async function refreshStatus(){
@@ -209,10 +314,113 @@ async function doLogin(){
        +(d.cookieKeys&&d.cookieKeys.length?' · Cookie: '+d.cookieKeys.join(', '):'')
       +'<br><b>提示：</b>'+(d.hint||'')+extra,typ);
     await refreshStatus();
-    if(d.loginPostUrl){ try{ window.open(d.loginPostUrl,'_blank','noopener'); }catch(e){} }
-    if(d.loggedIn && !d.loginPostUrl){ setTimeout(()=>doSearch(),600); }
+    if(d.loginPostUrl||d.h5Url) showH5(d);
+    if(d.loggedIn && !d.loginPostUrl && !d.h5Url){ setTimeout(()=>doSearch(),600); }
   }catch(e){ show('loginStatus','请求失败：'+e.message,'err'); }
   finally{ btn.disabled=false; btn.textContent='登录'; }
+}
+
+async function doPassword(){
+  const loginId=$('pwdLoginId').value.trim(), password=$('pwdValue').value;
+  if(!loginId){ show('altStatus','请输入淘宝账号','err'); return; }
+  if(!password){ show('altStatus','请输入密码','err'); return; }
+  const btn=$('btnPwd'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
+  hide('altStatus');
+  try{
+    const r=await api('/api/login/password',{method:'POST',body:JSON.stringify({loginId,password})});
+    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
+    $('pwdValue').value='';
+    altOutcome(r.data||{});
+  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
+  finally{ btn.disabled=false; btn.textContent='登录'; }
+}
+
+let qrTimer=null;
+async function startQr(){
+  if(qrTimer){ clearTimeout(qrTimer); qrTimer=null; }
+  const btn=$('btnQrStart'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>生成中';
+  hide('altStatus'); $('qrImg').style.display='none'; $('qrTip').textContent='';
+  try{
+    const r=await api('/api/login/qr/start',{method:'POST'});
+    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
+    const d=r.data||{};
+    if(!d.success){ altOutcome(d); return; }
+    if(d.qrCodeImgUrl){
+      $('qrImg').src=d.qrCodeImgUrl; $('qrImg').style.display='inline-block';
+      $('qrTip').innerHTML='等待扫码…'+(d.qrCodeUrl?'<br>'+urlLink(d.qrCodeUrl,'短链'):'');
+    }else{
+      $('qrTip').innerHTML='网关未下发图片'+(d.qrCodeUrl?'，可打开短链：'+urlLink(d.qrCodeUrl):'');
+    }
+    $('btnQrCancel').style.display='block';
+    scheduleQr(d.pollMilliseconds||2000);
+  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
+  finally{ btn.disabled=false; btn.textContent='重新生成二维码'; }
+}
+function scheduleQr(ms){
+  if(qrTimer) clearTimeout(qrTimer);
+  qrTimer=setTimeout(pollQr, Math.max(2000, Math.min(5000, ms||2000)));
+}
+async function pollQr(){
+  qrTimer=null;
+  try{
+    const r=await api('/api/login/qr/poll',{method:'POST'});
+    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
+    const d=r.data||{};
+    const state=d.qrState||'';
+    if(state==='WAITING'){ $('qrTip').textContent='等待扫码…'; scheduleQr(d.pollMilliseconds); return; }
+    if(state==='SCANNED'){ $('qrTip').textContent='已扫码，等待手机确认…'; scheduleQr(d.pollMilliseconds); return; }
+    $('btnQrCancel').style.display='none';
+    if(state==='SUCCESS'){ $('qrTip').textContent='已确认登录'; }
+    else if(state==='H5'){ $('qrTip').textContent='需要 H5/UCC 后续验证'; }
+    else { $('qrTip').textContent='二维码流程结束：'+(d.businessMessage||state); }
+    altOutcome(d);
+  }catch(e){
+    // 自动化会短暂重启浏览器 NetworkService，单次 fetch 失败不应终止二维码。
+    show('altStatus','轮询暂时失败，自动重试：'+esc(e.message),'warn');
+    scheduleQr(2500);
+  }
+}
+async function cancelQr(){
+  if(qrTimer){ clearTimeout(qrTimer); qrTimer=null; }
+  $('btnQrCancel').style.display='none';
+  $('qrTip').textContent='已停止轮询';
+  try{ await api('/api/login/qr/cancel',{method:'POST'}); }catch(e){}
+}
+
+async function startFace(){
+  hide('altStatus'); $('faceInfo').style.display='none';
+  try{
+    const r=await api('/api/login/face/start',{method:'POST'});
+    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
+    const d=r.data||{};
+    if(!d.success){ altOutcome(d); return; }
+    $('faceRp').textContent=d.rpToken||'(空)';
+    $('faceToken').value=d.token||'';
+    $('faceScene').value=d.scene||'';
+    $('faceInfo').style.display='block';
+    show('altStatus','已取得人脸 token。把 rpToken 交给官方 SDK 完成活体验证后再提交。','info');
+  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
+}
+async function confirmFace(){
+  const token=$('faceToken').value.trim(), scene=$('faceScene').value.trim();
+  if(!token){ show('altStatus','loginToken 为空','err'); return; }
+  hide('altStatus');
+  try{
+    const r=await api('/api/login/face/confirm',{method:'POST',body:JSON.stringify({token,scene})});
+    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
+    altOutcome(r.data||{});
+  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
+}
+
+async function continueH5(){
+  const url=$('h5Callback').value.trim();
+  if(!url){ show('altStatus','请粘贴回调 URL','err'); return; }
+  hide('altStatus');
+  try{
+    const r=await api('/api/login/h5/continue',{method:'POST',body:JSON.stringify({url})});
+    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
+    altOutcome(r.data||{});
+  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
 }
 
 async function injectCookie(){
@@ -258,35 +466,46 @@ function onFile(e){
   reader.onload=()=>{
     const b64=String(reader.result).split(',')[1];
     currentImage={imageBase64:b64};
+    searchPayload=null; $('btnMore').style.display='none';
     $('preview').src=reader.result; $('preview').style.display='block';
     $('uploadText').style.display='none'; $('imgUrl').value='';
   };
   reader.readAsDataURL(f);
 }
 
-async function doSearch(){
-  let payload=null;
-  if($('imgUrl').value.trim()) payload={imageUrl:$('imgUrl').value.trim(),human:false};
-  else if(currentImage) payload=Object.assign({human:false},currentImage);
-  else { show('searchStatus','请先选择图片或填写图片 URL','warn'); return; }
+async function doSearch(page){
+  page = Math.max(1, page||1);
+  if(page===1){
+    if($('imgUrl').value.trim()) searchPayload={imageUrl:$('imgUrl').value.trim(),human:false};
+    else if(currentImage) searchPayload=Object.assign({human:false},currentImage);
+    else { show('searchStatus','请先选择图片或填写图片 URL','warn'); return; }
+  }
+  if(!searchPayload){ show('searchStatus','请先选择图片','warn'); return; }
+  searchPage=page;
+  const payload=Object.assign({},searchPayload,{page,pageSize:60});
   const btn=$('btnSearch'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>搜索中';
-  hide('searchStatus'); $('results').innerHTML='';
+  hide('searchStatus'); $('btnMore').style.display='none';
+  if(page===1) $('results').innerHTML='';
   try{
     const r=await api('/api/image_search',{method:'POST',body:JSON.stringify(payload)});
     const d=r;
     if(d.success && (d.items||[]).length){
-      show('searchStatus','搜索成功：'+d.items.length+' 个结果 · ret='+(d.ret||''),'ok');
-      $('results').innerHTML=d.items.map(it=>{
+      show('searchStatus','第 '+page+' 页：'+d.items.length+' 个结果 · ret='+esc(d.ret||''),'ok');
+      $('results').insertAdjacentHTML('beforeend',d.items.map(it=>{
         const img=it.picUrl||it.imageUrl||it.img||it.pic||'';
-        return '<div class="item">'+(img?'<img src="'+img+'" onerror="this.style.display=\'none\'">':'')
-          +'<div class="meta"><div class="title">'+(it.title||it.rawTitle||'')+'</div>'
-          +'<div class="price">¥'+(it.price||it.priceText||'')+'</div></div></div>';
-      }).join('');
+        const url=it.auctionURL||it.itemUrl||it.url||'';
+        const title=esc(it.title||it.rawTitle||'');
+        const price=esc(it.price||it.priceText||'');
+        const body='<div class="meta"><div class="title">'+(url?urlLink(url,title):title)+'</div>'
+          +'<div class="price">'+(price?'¥'+price:'')+'</div></div>';
+        return '<div class="item">'+(img?'<img src="'+esc(img)+'" loading="lazy" onerror="this.style.display=\'none\'">':'')+body+'</div>';
+      }).join(''));
+      if(d.items.length>=20 && page<30) $('btnMore').style.display='block';
     }else{
-      show('searchStatus','<b>ret：</b><code>'+(d.ret||'无')+'</code><br><b>gatewayRet：</b>'+(d.gatewayRet||'-')
-        +'<br><b>提示：</b>'+(d.hint||'无结果'),'warn');
+      show('searchStatus','<b>ret：</b><code>'+esc(d.ret||'无')+'</code><br><b>gatewayRet：</b>'+esc(d.gatewayRet||'-')
+        +'<br><b>提示：</b>'+esc(d.hint||'无结果'),'warn');
     }
-  }catch(e){ show('searchStatus','请求失败：'+e.message,'err'); }
+  }catch(e){ show('searchStatus','请求失败：'+esc(e.message),'err'); }
   finally{ btn.disabled=false; btn.textContent='登录后搜图'; }
 }
 </script>

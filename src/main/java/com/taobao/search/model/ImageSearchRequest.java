@@ -17,6 +17,16 @@ public class ImageSearchRequest {
     private String token;
     private String cookie;
 
+    // ===== 原生拍立淘分页与场景 =====
+    private int page = 1;
+    private int pageSize = 60;
+    private String pssource = "sy";
+    private String photofrom = "album";
+    private String psfrom = "";
+    private String appId = "21834";
+    private String sellerId = "";
+    private String shopId = "";
+
     public String getImageBase64() { return imageBase64; }
     public void setImageBase64(String imageBase64) { this.imageBase64 = imageBase64; }
     public String getImageUrl() { return imageUrl; }
@@ -35,4 +45,20 @@ public class ImageSearchRequest {
     public void setToken(String token) { this.token = token; }
     public String getCookie() { return cookie; }
     public void setCookie(String cookie) { this.cookie = cookie; }
+    public int getPage() { return page; }
+    public void setPage(int page) { this.page = page; }
+    public int getPageSize() { return pageSize; }
+    public void setPageSize(int pageSize) { this.pageSize = pageSize; }
+    public String getPssource() { return pssource; }
+    public void setPssource(String pssource) { this.pssource = pssource; }
+    public String getPhotofrom() { return photofrom; }
+    public void setPhotofrom(String photofrom) { this.photofrom = photofrom; }
+    public String getPsfrom() { return psfrom; }
+    public void setPsfrom(String psfrom) { this.psfrom = psfrom; }
+    public String getAppId() { return appId; }
+    public void setAppId(String appId) { this.appId = appId; }
+    public String getSellerId() { return sellerId; }
+    public void setSellerId(String sellerId) { this.sellerId = sellerId; }
+    public String getShopId() { return shopId; }
+    public void setShopId(String shopId) { this.shopId = shopId; }
 }

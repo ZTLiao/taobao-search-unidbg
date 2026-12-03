@@ -1,5 +1,6 @@
 package com.taobao.search.controller;
 
+import com.taobao.search.config.DeviceProfileService;
 import com.taobao.search.sign.MtopTokenManager;
 import com.taobao.search.sign.SignerRouter;
 import com.taobao.search.sign.UmidTokenSimulator;
@@ -21,6 +22,12 @@ public class HealthController {
     @Value("${mtop.gateway:}")
     private String gateway;
 
+    @Value("${mtop.protocol:h5}")
+    private String protocol;
+
+    @Value("${mtop.app-key:21646297}")
+    private String appKey;
+
     @Value("${mtop.token-handshake.enabled:true}")
     private boolean handshakeEnabled;
 
@@ -36,6 +43,9 @@ public class HealthController {
     @Autowired
     private UmidTokenSimulator umidSimulator;
 
+    @Autowired
+    private DeviceProfileService deviceProfile;
+
     @GetMapping("/api/health")
     public Map<String, Object> health() {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -45,11 +55,15 @@ public class HealthController {
         m.put("availableBackends", signerRouter.availableBackends());
         m.put("tokenHandshakeEnabled", handshakeEnabled);
         m.put("gateway", gateway);
+        m.put("protocol", protocol);
+        m.put("appKey", appKey);
         m.put("token", tokenManager.status());
         m.put("unidbgEnabled", unidbgEnabled);
         m.put("umidSimulator", umidSimulator.status());
+        m.put("deviceProfile", deviceProfile.status());
         m.put("endpoints", new String[]{
                 "/api/search", "/api/suggest", "/api/image_search", "/api/image_search/path",
+                "/api/image_search/status",
                 "/api/token", "/api/token/handshake", "/api/health",
                 "/api/umid/status", "/api/umid/reinit", "/api/umid/clear"});
         return m;

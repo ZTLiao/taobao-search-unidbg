@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>淘宝商品识图</title>
+<style>
+body{font:16px system-ui,sans-serif;background:#f5f6f8;color:#20252c;max-width:1200px;margin:40px auto;padding:0 24px}h1{font-size:30px}p{color:#626b78;line-height:1.7}.upload{background:white;border:1px solid #d9dfe6;border-radius:16px;padding:24px;display:flex;gap:24px;align-items:center;flex-wrap:wrap}#preview{height:160px;max-width:220px;object-fit:contain}button{padding:12px 28px;background:#1464de;color:white;border:0;border-radius:8px;font-size:16px;cursor:pointer}button:disabled{opacity:.5}#results{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:18px;margin-top:24px}.card{background:white;padding:16px;border-radius:12px;display:flex;flex-direction:column;gap:10px}.card img{width:100%;height:210px;object-fit:contain}.card a{color:#125bba}.price{font-size:22px;font-weight:600}.meta{font-size:12px;color:#626b78}#status{white-space:pre-wrap}
+</style>
+<h1>淘宝商品识图</h1>
+<p>上传商品图片，在本地淘宝商品图库中查找外观相似的候选。仅返回具有淘宝来源和淘宝详情链接的商品；数据来自淘宝公开快照，覆盖有限，价格以商品页为准。</p>
+<div class="upload"><img id="preview" hidden alt="待搜索图片"><input id="file" type="file" accept="image/*"><button id="search" disabled>开始识图</button></div>
+<p id="status">选择一张图片开始。</p><div id="results"></div>
+<script>
+const file=document.querySelector('#file'),button=document.querySelector('#search'),preview=document.querySelector('#preview'),status=document.querySelector('#status'),results=document.querySelector('#results');
+let encoded='';
+file.onchange=()=>{encoded='';button.disabled=true;const f=file.files[0];if(!f)return;if(f.size>10*1024*1024){status.textContent='图片需小于 10MB';return;}const reader=new FileReader();reader.onload=()=>{encoded=reader.result;preview.src=encoded;preview.hidden=false;button.disabled=false;status.textContent='图片已就绪';};reader.readAsDataURL(f);};
+function text(parent,tag,value,cls){const e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;parent.append(e);return e;}
+function safeUrl(value){try{const u=new URL(value,location.href);return ['http:','https:'].includes(u.protocol)?u.href:null;}catch{return null;}}
+button.onclick=async()=>{button.disabled=true;results.replaceChildren();status.textContent='正在识图…';try{const response=await fetch('/api/image_search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({imageBase64:encoded})});const r=await response.json();if(!r.success)throw Error(r.error||r.ret||'搜索失败');status.textContent=`找到 ${r.items.length} 个相似候选 · 图库 ${r.rawData.catalogSize} 张商品图\n相似度用于排序，不代表同款概率。`;for(const item of r.items){const card=document.createElement('div');card.className='card';const src=safeUrl(item.picUrl);if(src){const img=document.createElement('img');img.src=src;img.alt=item.title;card.append(img);}text(card,'div',item.title);text(card,'div',item.price==null?'价格未提供':'¥ '+item.price,'price');text(card,'div',`视觉相似度 ${item.visualScore} · 商品快照`,'meta');const url=safeUrl(item.auctionURL);if(url){const a=text(card,'a','查看商品');a.href=url;a.target='_blank';a.rel='noopener noreferrer';}text(card,'div',`采集于 ${item.retrievedAt}`,'meta');results.append(card);}}catch(e){status.textContent=e.message;}finally{button.disabled=false;}};
+</script>
+</html>

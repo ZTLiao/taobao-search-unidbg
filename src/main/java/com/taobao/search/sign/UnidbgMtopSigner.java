@@ -63,6 +63,11 @@ public class UnidbgMtopSigner implements MtopSigner {
         return "unidbg";
     }
 
+    /** WUA 之前先写入同一设备身份；否则 20102 会抢先初始化出全零 x-umt。 */
+    public void prepare(SignContext ctx) {
+        engine().configure(ctx);
+    }
+
     /** 登录 SDK 的 WUA：与 x-sign 共用同一个 SG 引擎实例，保证设备态同源。 */
     @Override
     public String wua(String timestamp, String appKey, int env) {

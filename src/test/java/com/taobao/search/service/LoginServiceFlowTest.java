@@ -4,6 +4,7 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.taobao.search.login.RealDeviceProfile;
 import com.taobao.search.sign.SignContext;
 import com.taobao.search.sign.SignerRouter;
 import org.junit.jupiter.api.AfterEach;
@@ -28,6 +29,8 @@ class LoginServiceFlowTest {
     private LoginSession session;
     private final List<Request> requests = new ArrayList<Request>();
     private boolean failLogout;
+    private boolean requireValidation;
+    private int qrCode = 14030;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -129,12 +132,281 @@ class LoginServiceFlowTest {
         assertTrue(session.isLoggedIn());
     }
 
+    @Test
+    void profileFieldsReachPayloadSigningContextFormAndHeaders() throws Exception {
+        RealDeviceProfile profile = new RealDeviceProfile();
+        profile.appKey = "test-app-key";
+        profile.utdid = "profile-utdid";
+        profile.deviceId = "profile-device-id";
+        profile.ttid = "profile-ttid";
+        profile.appVersion = "10.69.0";
+        profile.sdkVersion = "android_test-sdk";
+        profile.umt = "profile-umt";
+        profile.deviceBrand = "test-brand";
+        profile.deviceModel = "test-model";
+        profile.osVersion = "12";
+        profile.locale = "en_GB";
+        set(service, "profile", profile);
+
+        LoginService.LoginResult sent = service.sendCode("7700900123", "44", "GB");
+        assertTrue(sent.success, sent.ret);
+        Request req = lastFor("smssend");
+        Map<String, String> fields = form(req.body);
+        JSONObject payload = JSON.parseObject(fields.get("data"));
+        JSONObject login = nested(payload, "loginInfo");
+        JSONObject risk = nested(payload, "riskControlInfo");
+        FakeSigner signer = (FakeSigner) get(service, "signerRouter");
+        assertEquals(profile.appKey, fields.get("appKey"));
+        assertEquals(profile.appKey, signer.lastAppKey);
+        assertEquals(profile.appKey, login.getString("appName"));
+        assertEquals(profile.utdid, signer.lastContext.getUtdid());
+        assertEquals(profile.utdid, fields.get("utdid"));
+        assertEquals(profile.utdid, login.getString("utdid"));
+        assertEquals(profile.deviceId, signer.lastContext.getDeviceId());
+        assertEquals(profile.deviceId, fields.get("deviceId"));
+        assertEquals(profile.deviceId, login.getString("deviceId"));
+        assertEquals(profile.ttid, signer.lastContext.getTtid());
+        assertEquals(profile.ttid, fields.get("ttid"));
+        assertEquals(profile.ttid, login.getString("ttid"));
+        assertEquals("en_GB", login.getString("locale"));
+        assertEquals("44", login.getString("phoneCode"));
+        assertEquals("GB", login.getString("countryCode"));
+        assertEquals(profile.umt, risk.getString("umidToken"));
+        assertEquals(profile.umt, fields.get("umt"));
+        assertEquals(profile.umt, req.umt);
+        assertEquals("test-sdk", req.sdkVersion);
+        assertTrue(req.userAgent.contains("Android;12;test-brand;test-model"));
+    }
+
+    @Test
+    void profileWithOnlyUmidTokenAlsoSuppliesTransportUmt() throws Exception {
+        RealDeviceProfile profile = new RealDeviceProfile();
+        profile.umidToken = "profile-token";
+        set(service, "umt", "configuration-token");
+        set(service, "profile", profile);
+        LoginService.LoginResult sent = service.sendCode("13800000000", "86", "CN");
+        assertTrue(sent.success, sent.ret);
+        Request req = lastFor("smssend");
+        Map<String, String> fields = form(req.body);
+        assertEquals(profile.umidToken, fields.get("umt"));
+        assertEquals(profile.umidToken, req.umt);
+        assertEquals(profile.umidToken,
+                nested(JSON.parseObject(fields.get("data")), "riskControlInfo").getString("umidToken"));
+    }
+
+    @Test
+    void staleProfileGstCannotOverrideCurrentSignature() throws Exception {
+        RealDeviceProfile profile = new RealDeviceProfile();
+        profile.xgst = "old-gst";
+        set(service, "profile", profile);
+        FakeSigner signer = (FakeSigner) get(service, "signerRouter");
+        signer.gst = "current-gst";
+        assertTrue(service.sendCode("13800000000", "86", "CN").success);
+        Request req = lastFor("smssend");
+        assertEquals("current-gst", form(req.body).get("x-gst"));
+        assertEquals("current-gst", req.gst);
+    }
+
+    @Test
+    void staleProfileGstIsNotSentWhenSignerHasNone() throws Exception {
+        RealDeviceProfile profile = new RealDeviceProfile();
+        profile.xgst = "old-gst";
+        set(service, "profile", profile);
+        assertTrue(service.sendCode("13800000000", "86", "CN").success);
+        Request req = lastFor("smssend");
+        assertFalse(form(req.body).containsKey("x-gst"));
+        assertNull(req.gst);
+    }
+
+    @Test
+    void invalidSignedTimestampIsRejectedBeforeNetworkRequest() throws Exception {
+        FakeSigner signer = (FakeSigner) get(service, "signerRouter");
+        for (String invalid : Arrays.asList("invalid", "0", "-1", "999999999999999999999")) {
+            signer.signedTime = invalid;
+            LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+            assertFalse(result.success);
+            assertTrue(result.ret.startsWith("SIGN_ERROR::"), result.ret);
+            assertEquals(0, result.http);
+        }
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void signedTimestampIsUsedWithoutRewriting() throws Exception {
+        FakeSigner signer = (FakeSigner) get(service, "signerRouter");
+        signer.signedTime = "1800000001";
+        assertTrue(service.sendCode("13800000000", "86", "CN").success);
+        Request req = lastFor("smssend");
+        assertEquals(signer.signedTime, form(req.body).get("t"));
+        assertEquals(signer.signedTime, req.timestamp);
+    }
+
+    @Test
+    void missingLiveWuaStopsBeforeGateway() throws Exception {
+        FakeSigner signer = (FakeSigner) get(service, "signerRouter");
+        signer.wuaValue = "";
+        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+        assertFalse(result.success);
+        assertTrue(result.ret.startsWith("SIGN_ERROR::"), result.ret);
+        assertTrue(requests.isEmpty());
+        assertFalse(session.isLoggedIn());
+    }
+
+    @Test
+    void mockFallbackStopsBeforeGateway() throws Exception {
+        FakeSigner signer = (FakeSigner) get(service, "signerRouter");
+        signer.fallback = true;
+        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+        assertFalse(result.success);
+        assertTrue(result.ret.startsWith("SIGN_ERROR::"), result.ret);
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void gatewayValidationDoesNotCreateSessionOrRequestLoginTokens() throws Exception {
+        LoginService.LoginResult sent = service.sendCode("13800000000", "86", "CN");
+        assertTrue(sent.success);
+        requireValidation = true;
+        LoginService.LoginResult result = service.confirm("13800000000", "86", "CN", "1234", sent.smsSid);
+        assertFalse(result.success);
+        assertFalse(result.loggedIn);
+        assertTrue(result.ret.contains("USER_VALIDATE"));
+        assertFalse(session.isLoggedIn());
+        assertEquals(2, requests.size());
+        assertFalse(requests.stream().anyMatch(req -> req.path.contains("token.get")));
+    }
+
+    @Test
+    void passwordLoginSendsEncryptedPasswordAndScanfaceRisk() throws Exception {
+        LoginService.LoginResult r = service.passwordLogin("alice@example.com", "p@ss中文");
+        assertTrue(r.success, r.ret);
+        assertTrue(r.loggedIn);
+        Request req = lastFor("passwordlogin");
+        assertTrue(req.path.endsWith("/1.0/"), req.path);
+        JSONObject data = JSON.parseObject(form(req.body).get("data"));
+        JSONObject login = nested(data, "loginInfo");
+        assertEquals("alice@example.com", login.getString("loginId"));
+        assertEquals("mtop:com.taobao.mtop.mloginService.login/1.0",
+                login.getJSONObject("ext").getString("aFrom"));
+        assertTrue(login.getBooleanValue("pwdEncrypted"));
+        byte[] cipher = Base64.getDecoder().decode(login.getString("password"));
+        assertEquals(128, cipher.length);
+        assertNotEquals("p@ss中文", login.getString("password"));
+        assertTrue(nested(data, "riskControlInfo").getJSONObject("extRiskData")
+                .getString("scanfaceWua").length() > 0);
+        assertEquals("sid-new", session.mtopSid());
+        assertTrue(requests.stream().anyMatch(x -> x.path.contains("token.get")));
+    }
+
+    @Test
+    void qrPollingFollowsAppCodesAndOnlyRegistersOn3000() throws Exception {
+        LoginService.LoginResult start = service.startQrLogin();
+        assertTrue(start.success, start.ret);
+        assertEquals("qr-token", start.qrToken);
+        assertEquals(2000, start.qrPollMs);
+
+        qrCode = 14030;
+        LoginService.LoginResult waiting = service.pollQrLogin();
+        assertEquals("WAITING", waiting.qrState);
+        assertFalse(session.isLoggedIn());
+
+        qrCode = 14031;
+        LoginService.LoginResult scanned = service.pollQrLogin();
+        assertEquals("SCANNED", scanned.qrState);
+        assertFalse(session.isLoggedIn());
+
+        qrCode = 3000;
+        LoginService.LoginResult success = service.pollQrLogin();
+        assertEquals("SUCCESS", success.qrState);
+        assertTrue(success.loggedIn);
+        assertTrue(session.isLoggedIn());
+
+        JSONObject pollData = JSON.parseObject(form(lastFor("qrcodelogin").body).get("data"));
+        JSONObject tokenInfo = nested(pollData, "tokenInfo");
+        assertEquals("qr-token", tokenInfo.getString("token"));
+        assertEquals("newQRCode", tokenInfo.getString("tokenType"));
+        assertEquals("wua", nested(pollData, "riskControlInfo").getString("wua"));
+    }
+
+    @Test
+    void qrH5BranchReturnsUrlWithoutSession() throws Exception {
+        assertTrue(service.startQrLogin().success);
+        qrCode = 3001;
+        LoginService.LoginResult r = service.pollQrLogin();
+        assertEquals("H5", r.qrState);
+        assertEquals("https://login.example/h5", r.h5Url);
+        assertFalse(r.loggedIn);
+        assertFalse(session.isLoggedIn());
+    }
+
+    @Test
+    void expiredQrStopsBeforeGateway() throws Exception {
+        assertTrue(service.startQrLogin().success);
+        set(session, "qrStartedAt", System.currentTimeMillis() - 16 * 60 * 1000L);
+        int before = requests.size();
+        LoginService.LoginResult r = service.pollQrLogin();
+        assertEquals("EXPIRED", r.qrState);
+        assertTrue(r.ret.startsWith("LOCAL_ERROR::"));
+        assertEquals(before, requests.size());
+    }
+
+    @Test
+    void faceStartThenConfirmUsesMloginTokenContract() throws Exception {
+        LoginService.LoginResult start = service.startFaceLogin();
+        assertTrue(start.success, start.ret);
+        assertEquals("face-token", start.faceToken);
+        assertEquals("rp-token", start.rpToken);
+        assertEquals("face-scene", start.scene);
+        assertTrue(nested(JSON.parseObject(form(lastFor("prescanfacelogin").body).get("data")),
+                "riskControlInfo").getJSONObject("extRiskData").getString("scanfaceWua").length() > 0);
+
+        LoginService.LoginResult confirm = service.confirmFaceLogin(start.faceToken, start.scene);
+        assertTrue(confirm.success, confirm.ret);
+        assertTrue(confirm.loggedIn);
+        JSONObject info = nested(JSON.parseObject(form(lastFor("mloginTokenLogin").body).get("data")),
+                "tokenInfo");
+        assertEquals("face-token", info.getString("token"));
+        assertEquals("mloginToken", info.getString("tokenType"));
+        assertEquals("face-scene", info.getString("scene"));
+    }
+
+    @Test
+    void h5CallbackTokenIsContinuedThroughUnifySso() throws Exception {
+        String url = "com.ali.user.sdk.webview.result?action=quit&actionType=testAccountSso"
+                + "&token=h5-token&scene=h5-scene";
+        LoginService.LoginResult r = service.continueH5(url, null, null, null);
+        assertTrue(r.success, r.ret);
+        assertTrue(r.loggedIn);
+        assertEquals("SUCCESS", r.actionType);
+        JSONObject h5Data = JSON.parseObject(form(lastFor("unifyssotokenlogin").body).get("data"));
+        JSONObject info = nested(h5Data, "tokenInfo");
+        assertEquals("h5-token", info.getString("token"));
+        assertFalse(info.containsKey("tokenType"));
+        assertEquals("wua", nested(h5Data, "riskControlInfo").getString("wua"));
+    }
+
+    @Test
+    void h5WithoutTokenReportsActionWithoutNetwork() throws Exception {
+        int before = requests.size();
+        LoginService.LoginResult r = service.continueH5("x?actionType=passIVToken", null, null, null);
+        assertFalse(r.success);
+        assertEquals("passIVToken", r.actionType);
+        assertTrue(r.ret.startsWith("LOCAL_ERROR::"));
+        assertEquals(before, requests.size());
+    }
+
     private void handle(HttpExchange exchange) {
         try {
             String path = exchange.getRequestURI().getPath();
             String body = read(exchange.getRequestBody());
             String cookie = exchange.getRequestHeaders().getFirst("Cookie");
-            requests.add(new Request(path, body, cookie == null ? "" : cookie));
+            Request request = new Request(path, body, cookie == null ? "" : cookie);
+            request.umt = exchange.getRequestHeaders().getFirst("umt");
+            request.gst = exchange.getRequestHeaders().getFirst("x-gst");
+            request.timestamp = exchange.getRequestHeaders().getFirst("m-t");
+            request.sdkVersion = exchange.getRequestHeaders().getFirst("login_sdk_version");
+            request.userAgent = exchange.getRequestHeaders().getFirst("User-Agent");
+            requests.add(request);
 
             String json;
             if (path.contains("prelogininfo")) {
@@ -143,23 +415,28 @@ class LoginServiceFlowTest {
             } else if (path.contains("smssend")) {
                 json = okData("{\"code\":\"3000\",\"actionType\":\"SUCCESS\","
                         + "\"returnValue\":{\"extMap\":{\"smsSid\":\"challenge\"}}}");
-            } else if (path.contains("smslogin") || path.contains("autologin")) {
-                JSONObject nested = new JSONObject(true);
-                nested.put("sid", "sid-new");
-                nested.put("userId", "uid-new");
-                nested.put("autoLoginToken", "auto-token");
-                nested.put("cookies", Collections.singletonList("cookie2=c2; Path=/"));
-                JSONObject deviceToken = new JSONObject(true);
-                deviceToken.put("key", "dev-key");
-                deviceToken.put("salt", "dev-salt");
-                JSONObject returnValue = new JSONObject(true);
-                returnValue.put("data", nested.toJSONString());
-                returnValue.put("deviceToken", deviceToken);
-                JSONObject payload = new JSONObject(true);
-                payload.put("code", "3000");
-                payload.put("actionType", "SUCCESS");
-                payload.put("returnValue", returnValue);
-                json = okData(payload.toJSONString());
+            } else if (requireValidation && path.contains("smslogin")) {
+                json = "{\"ret\":[\"FAIL_SYS_USER_VALIDATE::validation required\"],\"data\":{}}";
+            } else if (path.contains("passwordlogin") || path.contains("mloginTokenLogin")
+                    || path.contains("unifyssotokenlogin") || path.contains("smslogin") || path.contains("autologin")) {
+                json = loginResponse();
+            } else if (path.contains("genQrCode")) {
+                json = okData("{\"code\":\"3000\",\"actionType\":\"SUCCESS\",\"returnValue\":{"
+                        + "\"token\":\"qr-token\",\"qrCodeUrl\":\"https://qr.example/short\","
+                        + "\"qrCodeImgUrl\":\"https://qr.example/img.png\",\"pollMilliseconds\":1500}}");
+            } else if (path.contains("qrcodelogin")) {
+                if (qrCode == 3001) {
+                    json = okData("{\"code\":\"3000\",\"actionType\":\"H5\",\"returnValue\":{"
+                            + "\"h5Url\":\"https://login.example/h5\"}}");
+                } else if (qrCode == 3000) {
+                    json = loginResponse();
+                } else {
+                    json = okData("{\"code\":\"" + qrCode + "\",\"actionType\":\"\"}");
+                }
+            } else if (path.contains("prescanfacelogin")) {
+                json = okData("{\"code\":\"3000\",\"actionType\":\"SUCCESS\",\"returnValue\":{"
+                        + "\"token\":\"face-token\",\"scene\":\"face-scene\","
+                        + "\"extMap\":{\"scanFaceLoginRPToken\":\"rp-token\"}}}");
             } else if (path.contains("token.get")) {
                 json = okData("{\"code\":\"3000\",\"result\":{\"accessToken\":\"a\",\"refreshToken\":\"r\"}}");
             } else if (path.contains("logout")) {
@@ -176,6 +453,25 @@ class LoginServiceFlowTest {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private static String loginResponse() {
+        JSONObject nested = new JSONObject(true);
+        nested.put("sid", "sid-new");
+        nested.put("userId", "uid-new");
+        nested.put("autoLoginToken", "auto-token");
+        nested.put("cookies", Collections.singletonList("cookie2=c2; Path=/"));
+        JSONObject deviceToken = new JSONObject(true);
+        deviceToken.put("key", "dev-key");
+        deviceToken.put("salt", "dev-salt");
+        JSONObject returnValue = new JSONObject(true);
+        returnValue.put("data", nested.toJSONString());
+        returnValue.put("deviceToken", deviceToken);
+        JSONObject payload = new JSONObject(true);
+        payload.put("code", "3000");
+        payload.put("actionType", "SUCCESS");
+        payload.put("returnValue", returnValue);
+        return okData(payload.toJSONString());
     }
 
     private static String okData(String data) {
@@ -230,9 +526,14 @@ class LoginServiceFlowTest {
     private static class FakeSigner extends SignerRouter {
         SignContext lastContext;
         String lastCookie;
+        String lastAppKey;
+        String signedTime;
+        String gst;
+        String wuaValue = "wua";
+        boolean fallback;
 
         @Override
-        public String wua(String timestamp, String appKey, int env, String requestedBackend) { return "wua"; }
+        public String wua(String timestamp, String appKey, int env, String requestedBackend) { return wuaValue; }
 
         @Override
         public Map<String, String> sign(String api, String version, String appKey, long t,
@@ -240,9 +541,12 @@ class LoginServiceFlowTest {
                                          String cookie, SignContext ctx) {
             lastContext = ctx;
             lastCookie = cookie;
+            lastAppKey = appKey;
             Map<String, String> map = new LinkedHashMap<String, String>();
             map.put("x-sign", "sign-" + api);
-            map.put("t", String.valueOf(t));
+            map.put("t", signedTime == null ? String.valueOf(t) : signedTime);
+            if (gst != null) map.put("x-gst", gst);
+            if (fallback) map.put("_fallback_from", "rpc");
             return map;
         }
 
@@ -256,6 +560,11 @@ class LoginServiceFlowTest {
         final String path;
         final String body;
         final String cookie;
+        String umt;
+        String gst;
+        String timestamp;
+        String sdkVersion;
+        String userAgent;
         Request(String path, String body, String cookie) {
             this.path = path; this.body = body; this.cookie = cookie;
         }

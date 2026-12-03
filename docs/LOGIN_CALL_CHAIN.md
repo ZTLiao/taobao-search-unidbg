@@ -102,7 +102,9 @@ AliUserSmsCodeViewNew.onKeyDown
   `mtop:{apiName}/{v}` 生成，并支持 `bx:` 重试分支；补齐可选的指纹和号码认证字段
   （仅配置了真机态时才发送）。
 - 登录 `actionType` 必须为 `SUCCESS`；空值、`TOAST`、`H5/UCC_H5` 不再被误判为会话成功。
-  `H5/UCC_H5`、`loginPostUrl`、`isTransparent` 只做解析和展示，尚未实现后续网页流程。
+  `H5/UCC_H5` 与 `loginPostUrl`/`h5Url` 会被返回并引导到官方页；`/api/login/h5/continue`
+  接收最终回跳 URL（`testAccountSso`/`unityTrustLogin` + token）后调 `unifyssotokenlogin`。
+  H5 页面本身仍由官方渲染，服务端不执行页面脚本。
 - 登录响应按 `AliUserResponseData` 解析 `returnValue.data` 的 sid、userId、subSid、nick、
   mobile、site、autoLoginToken、ssoToken、cookies、externalCookies 和顶层 deviceToken，
   模拟 `LoginDataHelperTask → onLoginSuccess → registerSessionInfo`。Cookie、sid/uid
@@ -124,11 +126,12 @@ AliUserSmsCodeViewNew.onKeyDown
   自动登录另带 autoLoginToken。得到的 `deviceTokenKey/deviceTokenSign` 写入后续 loginInfo；
   失败则省略，不伪造。unidbg 暂无 SafeToken 通道，因此该后端下不会发送 deviceTokenSign。
 
-已知边界：没有实现密码/扫码/人脸登录；`token.get`、`autologin` 的完整请求字段没有本次
-抓包原文对照，autologin 仅按反编译结构实现且动态证据里 App 自身曾返回
-`FAIL_BIZ_INVALID_TOKEN/13066`；H5/UCC 分支只暴露不续跳；指纹/号码认证态是静态配置；
-本地 sid/uid 和 Cookie 仍不等于远端复验，`sessionVerified` 保持 false。登录成功必须以真实
-`smslogin` 返回及后续业务结果验收，图片搜索另需真实商品结果。
+已知边界：密码/扫码/人脸请求与服务端状态已按反编译迁移，但没有本轮真机动态样本，
+在线时仍需逐分支核对 API 映射、字段和结果；人脸活体依赖官方 RP SDK，服务端只拿/交 token。
+`token.get`、`autologin` 的完整请求字段仍缺抓包原文，autologin 在历史动态证据里 App 自身
+曾返回 `FAIL_BIZ_INVALID_TOKEN/13066`；H5/UCC 只续接带 token 的回跳，IV 动作仅回报。
+指纹/号码认证态是静态配置；本地 sid/uid 和 Cookie 仍不等于远端复验，`sessionVerified`
+保持 false。登录成功必须以真实登录返回及后续业务结果验收，图片搜索另需真实商品结果。
 
 真机 RPC 路由已做烟雾自检：`/health` 为 ready，`/api/login/wua` 返回 285 字符 WUA；
 `/api/login/device-token-sign` 路由可达，使用不存在的测试 key 时按预期返回空签名，

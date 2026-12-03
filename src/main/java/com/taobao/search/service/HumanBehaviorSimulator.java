@@ -1,5 +1,7 @@
 package com.taobao.search.service;
 
+import com.taobao.search.config.DeviceProfileService;
+import com.taobao.search.login.RealDeviceProfile;
 import com.taobao.search.sign.UmidTokenSimulator;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -56,6 +58,10 @@ public class HumanBehaviorSimulator {
     @Autowired(required = false)
     private UmidTokenSimulator umidSimulator;
 
+    /** 模拟设备画像唯一入口；mtop.* 仅作无画像时的回退。 */
+    @Autowired(required = false)
+    private DeviceProfileService deviceProfile;
+
     @Value("${umid.sim.app-key:${mtop.app-key:21646297}}")
     private String umidAppKey = "21646297";
     @Value("${umid.sim.env:0}")
@@ -80,16 +86,21 @@ public class HumanBehaviorSimulator {
 
     @javax.annotation.PostConstruct
     public void init() {
-        sessionUtdid = notEmpty(injectedUtdid) ? injectedUtdid.trim() : generateUtdid();
-        sessionDeviceId = notEmpty(injectedDeviceId) ? injectedDeviceId.trim() : generateDeviceId();
+        RealDeviceProfile p = deviceProfile == null ? null : deviceProfile.get();
+        sessionUtdid = notEmpty(injectedUtdid) ? injectedUtdid.trim()
+                : p != null && notEmpty(p.utdid) ? p.utdid.trim() : generateUtdid();
+        sessionDeviceId = notEmpty(injectedDeviceId) ? injectedDeviceId.trim()
+                : p != null && notEmpty(p.deviceId) ? p.deviceId.trim() : generateDeviceId();
         sessionSid = injectedSid == null ? "" : injectedSid.trim();
         sessionLat = injectedLat == null ? "" : injectedLat.trim();
         sessionLng = injectedLng == null ? "" : injectedLng.trim();
-        sessionUmt = notEmpty(injectedUmt) ? injectedUmt.trim() : generateUmt();
+        sessionUmt = notEmpty(injectedUmt) ? injectedUmt.trim()
+                : p != null && notEmpty(p.umt) ? p.umt.trim() : generateUmt();
         // 按真机链路模拟 IUMIDComponent.initUMID()：成功后由回调写入 XState umt。
         // RPC 同步设备态时会再调用 adoptRemoteUmt() 覆盖为真机真实值。
         sessionUmt = initUmidToken(sessionUmt);
         sessionAppConfV = notEmpty(injectedAppConfV) ? injectedAppConfV.trim() : "0";
+        if (p != null && notEmpty(p.ttid)) sessionTtid = p.ttid.trim();
     }
 
     /** 会话级稳定 utdid（24 位；签名 payload 与 x-utdid 头必须共用此值） */
@@ -128,8 +139,12 @@ public class HumanBehaviorSimulator {
      * 接了真机 frida bridge 时 adoptRemoteDevice() 会用 RPC 同步的 UA 覆盖本默认值。
      */
     public String appUa() {
-        return notEmpty(sessionAppUa) ? sessionAppUa
-                : "MTOPSDK/3.1.1.7 (Android;13;Xiaomi;22081212C) DeviceType(Phone)";
+        if (notEmpty(sessionAppUa)) return sessionAppUa;
+        if (deviceProfile != null) {
+            String ua = deviceProfile.appUa();
+            if (notEmpty(ua)) return ua;
+        }
+        return "MTOPSDK/3.1.1.7 (Android;14;samsung;SM-S9280) DeviceType(Phone)";
     }
 
     public String randomUtdid() { return generateUtdid(); }
@@ -154,8 +169,10 @@ public class HumanBehaviorSimulator {
         // 之前不同步导致「真机签名用 10.69 ttid，data 用旧 10.28 ttid」，服务端判定协议不一致。
         if (notEmpty(ttid)) sessionTtid = ttid.trim();
         if (notEmpty(ttid)) {
-            // 由 ttid 反推真机 UA（231200@taobao_android_10.69.10 -> Android;13;...10.69.10）
-            sessionAppUa = "MTOPSDK/3.1.1.7 (Android;13;unknown;TrebleDroid vanilla) DeviceType(Phone)";
+            // ttid 只说明渠道/版本；设备 UA 仍应以模拟画像为准，避免被真机机型覆盖。
+            String ua = deviceProfile == null ? "" : deviceProfile.appUa();
+            sessionAppUa = notEmpty(ua) ? ua
+                    : "MTOPSDK/3.1.1.7 (Android;14;samsung;SM-S9280) DeviceType(Phone)";
         }
     }
 

@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import frida
@@ -237,6 +238,20 @@ def sign_payload(body):
         'api': api, 'version': version, 'data': data, 'appKey': appkey
     }, ensure_ascii=False))
     if result and not result.get('error') and any(k.startswith('x-') for k in result):
+        # buildParams 同步写入了 paramsAfter（sid/uid/umt/ttid/pv/nq 等）；
+        # 同一请求的真实 form 字段必须一起回传，避免服务端重拼成不同形态。
+        try:
+            cap = rpc_json('last_capture')
+            form = (cap or {}).get('paramsAfter') or {}
+            added = 0
+            for k, v in form.items():
+                if k not in result and not isinstance(v, (dict, list)):
+                    result[k] = v
+                    added += 1
+            log('sign form merged fields=%d uid=%s sid=%s' % (
+                added, result.get('uid'), result.get('sid')))
+        except Exception as e:
+            log('sign form merge failed: %s' % e)
         return result
 
     # 次选真机 InnerSignImpl.r —— 与 App 搜索请求走同一个入口。
@@ -289,6 +304,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(rpc_json('device_info'))
             elif self.path.startswith('/capture'):
                 self._send(rpc_json('last_capture'))
+            elif self.path.startswith('/app-cookies'):
+                q = urllib.parse.urlparse(self.path).query
+                url = urllib.parse.parse_qs(q).get('url', ['https://acs.m.taobao.com/'])[0]
+                self._send(rpc_json('appCookies', url))
             elif self.path.startswith('/debug/'):
                 self._send(rpc_json(self.path[len('/debug/'):].split('?')[0]))
             else:

@@ -41,6 +41,17 @@ public class ApiResponse {
         return fail(api, backend, null, error);
     }
 
+    /** 网关成功但业务列表为空；不能当作有数据。 */
+    public static ApiResponse empty(String api, String ret, String backend, String url,
+                                    Map<String, Object> raw) {
+        ApiResponse r = ok(api, ret, backend, url, raw, new java.util.ArrayList<Map<String, Object>>());
+        r.success = false;
+        r.error = "EMPTY_RESULT::网关成功但未返回可识别商品";
+        r.gatewayRet = "EMPTY";
+        r.hint = "换一张主体清晰的图片或检查登录态；空列表不等于识别失败，也不等于没有同款";
+        return r;
+    }
+
     public static ApiResponse fail(String api, String backend, String url, String error) {
         ApiResponse r = new ApiResponse();
         r.success = false; r.api = api; r.signBackend = backend; r.requestUrl = url;

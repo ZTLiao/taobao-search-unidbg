@@ -4,6 +4,7 @@ import com.taobao.search.model.ApiResponse;
 import com.taobao.search.model.ImageSearchRequest;
 import com.taobao.search.model.SearchRequest;
 import com.taobao.search.service.ImageSearchService;
+import com.taobao.search.service.LoginSession;
 import com.taobao.search.service.TextSearchService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,6 +24,9 @@ public class SearchController {
 
     @Autowired
     private ImageSearchService imageSearch;
+
+    @Autowired
+    private LoginSession session;
 
     /** 文本搜索: POST /api/search  {"q":"连衣裙","page":1} */
     @PostMapping("/search")
@@ -44,6 +48,18 @@ public class SearchController {
     @PostMapping("/image_search")
     public ApiResponse imageSearch(@RequestBody ImageSearchRequest req) {
         return imageSearch.search(req);
+    }
+
+    /** 图搜运行态与登录 Cookie 概况（不返回 Cookie 值）。 */
+    @GetMapping("/image_search/status")
+    public java.util.Map<String, Object> imageSearchStatus() {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<String, Object>(
+                imageSearch.status());
+        m.put("hasLoginCookie", session.hasCookie());
+        m.put("loggedIn", session.isLoggedIn());
+        m.put("cookieKeys", session.cookieKeys());
+        m.put("sessionVerified", false);
+        return m;
     }
 
     /** 本地图片路径快捷接口: POST /api/image_search/path  {"imagePath":"/path/to.jpg"} */

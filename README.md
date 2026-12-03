@@ -11,22 +11,34 @@
 7. **纯客户端短信登录**：预登录 → 发码 → 验证码提交 → 自动登录 / Cookie BYO 注入，网页登录页见 `static/login.html`
 8. UMID / AMDC 设备态模拟与诊断端点
 
+**识图现状（两条链分开）**：
+- **淘宝原生拍立淘**：请求已按 `tb.pft.c → ImageSearchMtopUtil.s/j/h` 重写；登录和图片搜索都走真机 App 原生 Mtop 栈。prelogin、短信发送、二维码生成、扫码登录均已真实成功，登录后图搜返回真实商品（两类图片各 2 页、20 条/页、ID 交集 0）。见 [原生拍立淘迁移](docs/IMAGE_SEARCH_NATIVE.md)。
+- **模拟设备统一配置**：设备身份集中在 `config/simulated-device.json` / `.properties`，默认是一套新生成的三星 SM-S9280（Android 14），不再散落或沿用旧真机参数；运行 `python tools/generate_simulated_device.py --force` 可轮换。见 [模拟设备配置](docs/DEVICE_PROFILE.md)。
+- **本地图库兜底**：`.\tools\start_visual_search.ps1` 可独立运行，返回 181 张淘宝快照图的近似候选，不依赖登录，但不是全站实时结果。见 [本地识图使用说明](docs/LOCAL_VISUAL_SEARCH.md)。
+
 ## 文档索引
 
 | 文档 | 主题 | 性质 |
 |---|---|---|
+| [`docs/IMAGE_SEARCH_NATIVE.md`](docs/IMAGE_SEARCH_NATIVE.md) | **淘宝原生拍立淘请求契约、服务端实现、分页与在线验收** | 实现 + 在线探测 |
+| [`docs/LOCAL_VISUAL_SEARCH.md`](docs/LOCAL_VISUAL_SEARCH.md) | **可运行的本地淘宝快照图库识图、来源校验、启动方式与验收记录** | 实现 + 端到端实测 |
 | [`docs/CHAIN_ANALYSIS.md`](docs/CHAIN_ANALYSIS.md) | 首页搜索 / 拍立淘 smali 链路逆向 | 静态分析 |
 | [`docs/TOKEN_HANDSHAKE.md`](docs/TOKEN_HANDSHAKE.md) | **有效签名 token 获取、两套签名体系、排错** | 核心结论 |
 | [`docs/HOOK_GUIDE.md`](docs/HOOK_GUIDE.md) | unidbg 补环境完整研究日志（§28 为当前结论） | 研究日志 |
+| [`docs/UNIDBG_REAL_DEVICE_GAP.md`](docs/UNIDBG_REAL_DEVICE_GAP.md) | **为什么 unidbg 不等于真机、哪些环境可补、如何按证据摸索** | 历史实测 + 操作方法 |
 | [`docs/LOGIN_CALL_CHAIN.md`](docs/LOGIN_CALL_CHAIN.md) | 短信登录调用链定位与服务端复刻状态 | 静态 + 动态 |
+| [`docs/LOGIN_SERVER_PORT.md`](docs/LOGIN_SERVER_PORT.md) | **App 登录迁移服务端的分层方案、代码修正与真机原生栈验收** | 执行记录 |
 | [`docs/LOGIN_OBSERVATION.md`](docs/LOGIN_OBSERVATION.md) | 本人真机登录只读观察记录 | 观察记录 |
+| [`docs/DEVICE_PROFILE.md`](docs/DEVICE_PROFILE.md) | **模拟设备身份统一配置、生成与优先级** | 实现 + 配置说明 |
 | [`docs/IMAGE_BUSINESS_PROBE.md`](docs/IMAGE_BUSINESS_PROBE.md) | App 图片业务链验证（尚未完成真实商品验收） | 实测记录 |
+| [`docs/IMAGE_SEARCH_ROUTES.md`](docs/IMAGE_SEARCH_ROUTES.md) | PC 网页搜图实测、第三方接口与相似款路线取舍（2026-12-03） | 调研 + 实测 |
+| [`docs/IMAGE_SEARCH_WEB_RESEARCH.md`](docs/IMAGE_SEARCH_WEB_RESEARCH.md) | 国内外 25 份公开资料、官方淘宝联盟版、GitHub 源码与第三方搜图核验（2026-12-03） | 文档/源码核验 + 网页实测 |
 | [`docs/OVERSEAS_EMAIL_LOGIN.md`](docs/OVERSEAS_EMAIL_LOGIN.md) | 海外版 / 邮箱登录实测（2026-12-02） | 实测记录 |
 | [`docs/OVERSEAS_SMS_LOGIN.md`](docs/OVERSEAS_SMS_LOGIN.md) | 海外手机号发码实测（地区未开放） | 实测记录 |
 | [`docs/MAINLAND_SMS_LOGIN.md`](docs/MAINLAND_SMS_LOGIN.md) | 中国大陆号码发码实测与滑块边界 | 实测记录 |
 | [`docs/TAOBAO_NUMBER_PROVIDERS.md`](docs/TAOBAO_NUMBER_PROVIDERS.md) | 测试号码供应商核验（无免费独占号码） | 调研 |
 
-> 登录实测文档的结论均为「发码成功但未取得有效 App 会话」，不要据此认为已可完成真实登录搜图。
+> 登录状态按各文档的观察时间区分：`LOGIN_OBSERVATION.md` 已记录后续 App 本地会话有效和登录成功回调；真机原生栈扫码登录后的图搜已返回真实商品（两类图片各 2 页、ID 交集 0）。本地图库视觉检索已独立实现并实测，范围见 `LOCAL_VISUAL_SEARCH.md`。
 
 ---
 

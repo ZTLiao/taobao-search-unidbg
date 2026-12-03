@@ -49,6 +49,7 @@ public class RpcMtopSigner implements MtopSigner {
     private com.taobao.search.service.HumanBehaviorSimulator human;
 
     private volatile boolean deviceSynced;
+    private volatile JSONObject remoteDevice;
 
     @Override
     public String backend() { return "rpc"; }
@@ -91,7 +92,9 @@ public class RpcMtopSigner implements MtopSigner {
             c.put("lng", ctx.getLng());
             c.put("extdata", ctx.getExtdata());
             c.put("xFeatures", ctx.getXFeatures());
+            c.put("umt", ctx.getUmt());
             body.put("ctx", c);
+            body.put("forceIdentity", !syncDevice);
             body.put("input", ctx.buildInput(appKey, md5(data), t, api, version));
         }
         if (syncDevice && !deviceSynced) syncRemoteDevice();
@@ -135,14 +138,24 @@ public class RpcMtopSigner implements MtopSigner {
 
             Map<String, String> r = new LinkedHashMap<String, String>();
             for (Map.Entry<String, Object> e : payload.entrySet()) {
-                if (e.getValue() == null) continue;
-                String k = e.getKey();
-                if ("sign".equals(k) || "t".equals(k) || "wua".equals(k)
-                        || k.startsWith("x-") || k.startsWith("mtop")) {
-                    r.put(k, String.valueOf(e.getValue()));
-                }
+                if (e.getValue() == null || e.getKey().startsWith("_")) continue;
+                Object v = e.getValue();
+                // buildParams 的 sid/uid/umt/ttid/pv/nq 也是签名同源字段，必须保留。
+                if (v instanceof Map || v instanceof java.util.List) continue;
+                r.put(e.getKey(), String.valueOf(v));
             }
             if (r.isEmpty()) throw new IllegalStateException("签名服务未返回有效签名字段: " + raw);
+
+            // 真机 buildParams 有时不回显会话字段；用 /device 同步值补齐，保持与实际登录态一致。
+            JSONObject remote = remoteDevice;
+            if (remote != null) {
+                for (String k : new String[]{"deviceId", "sid", "uid", "utdid", "ttid", "umt", "x-umt"}) {
+                    if (r.get(k) == null || r.get(k).isEmpty()) {
+                        String v = remote.getString(k);
+                        if (v != null && !v.isEmpty()) r.put(k, v);
+                    }
+                }
+            }
             if (jo.getString("_rpc_backend") != null) r.put("_rpc_backend", jo.getString("_rpc_backend"));
             r.put("_rpc", url);
             return r;
@@ -264,10 +277,12 @@ public class RpcMtopSigner implements MtopSigner {
             JSONObject d = JSON.parseObject(new String(bos.toByteArray(), "UTF-8"));
             conn.disconnect();
             if (d == null) return;
+            remoteDevice = d;
             human.adoptRemoteDevice(
                     d.getString("utdid"), d.getString("deviceId"), d.getString("sid"),
                     d.getString("umt"), d.getString("ttid"));
-            log.info("已从真机 RPC 同步设备身份: utdid={} ttid={}", d.getString("utdid"), d.getString("ttid"));
+            log.info("已从真机 RPC 同步设备身份: utdid={} ttid={} sid={} uid={}",
+                    d.getString("utdid"), d.getString("ttid"), d.getString("sid"), d.getString("uid"));
         } catch (Exception e) {
             log.warn("同步真机设备身份失败（可手动配置 mtop.utdid/device-id/umt）: {}", e.getMessage());
         }

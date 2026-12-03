@@ -153,6 +153,12 @@ public class SignerRouter {
         return "";
     }
 
+    /** 仅 unidbg 需要：在 WUA 前预置设备身份，避免 native 先以空身份初始化。 */
+    public void prepare(String requested, SignContext ctx) {
+        String b = backendName(requested);
+        if ("unidbg".equals(b) && unidbgSigner != null) unidbgSigner.prepare(ctx);
+    }
+
     public String backendName(String requested) {
         return normalize(requested);
     }

@@ -235,6 +235,13 @@ public class SecurityGuardEngine {
      * 且 utdid/deviceId/sid/t/dataMd5 必须与本次 HTTP 请求实际下发的值严格一致。
      * 旧实现用硬编码 utdid + 只有 3 段的 payload，必然被网关判签名非法。
      */
+    /** 在第一次任何 SG 调用前写入设备身份，避免 WUA 先初始化时读到空 utdid。 */
+    public synchronized void configure(SignContext ctx) {
+        if (ctx == null) return;
+        TaobaoJni.configureDevice(ctx.getUtdid(), pkg, appVersion,
+                System.getProperty("sg.android-id", ""));
+    }
+
     public synchronized Map<String, String> sign(String api, String version, String data,
                                                  String requestId, long t, SignContext ctx) {
         // 关键：70102 期间 SG native 会通过 DeviceInfoCapturer.doCommandForString(135)

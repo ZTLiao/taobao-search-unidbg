@@ -33,7 +33,7 @@ public class TaobaoConstants {
     // appKey 证据：smali com/taobao/tao/util/GetAppKeyFromSecurity.getAppKey(0) 直接返回
     public static final String APP_KEY = "21646297";
     public static final String APP_KEY_ALT = "12574478";       // H5 页面场景候选
-    public static final String APP_VERSION = "10.68.0";        // smali MtopInitializer 上下文
+    public static final String APP_VERSION = "10.69.0";        // 与真机 profile 基线一致
     public static final String SG_SDK_VERSION = "6.8.261102";  // libsgmainso.version.so 原文
     public static final String TTID = "taobao@android_10.28.0";
     public static final String API_TYPE_JSON = "json";
@@ -43,9 +43,13 @@ public class TaobaoConstants {
     public static final String PLT_SUB_SEARCH_TYPE = "imageText_v3";
     public static final String PLT_M = "api4etao";
     public static final String PLT_N = "60";
-    public static final String PLT_APP_ID = "32969";
+    /** tb/pft 首图普通搜索 appId；32969 是结果页多目标摘要，不能混用。 */
+    public static final String PLT_APP_ID = "21834";
+    public static final String PLT_APP_ID_SUMMARY = "32969";
     public static final String PLT_SID = "69148";
     public static final String PLT_SCENE = "multiObject";
+    public static final String PLT_BUSI_KEY =
+            "face,floatBar1,icons,poplayer,tjbIcon,atmosphere,resultPoplayer";
 
     // ===== 签名 / token 握手相关 =====
     public static final String SIGN_FIELD = "mtop_sign";

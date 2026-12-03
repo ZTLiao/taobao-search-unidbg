@@ -14494,6 +14494,32 @@ function signByMtop(payload) {
     };
     var outMap = builder.buildParams(ctx);
     var out = mapToObject(outMap);
+    // 配置了模拟设备身份时，用同一份 INPUT 重新走 SG 签名，再把 buildParams 的
+    // 设备字段替换成模拟值；否则 gateway 校验的 x-sign 仍绑定真机 utdid。
+    if (payload.forceIdentity && payload.ctx && payload.input) {
+      try {
+        var syn = JSON.parse(doSign({
+          input: payload.input,
+          appKey: payload.appKey || '',
+          api: payload.api || ''
+        }));
+        if (!syn.error) {
+          ['x-sign', 'x-sgext', 'x-mini-wua', 'x-utdid', 'x-devid', 'x-umt', 'x-gst'].forEach(function (k) {
+            if (syn[k]) out[k] = syn[k];
+          });
+          ['utdid', 'deviceId', 'sid', 'uid', 'ttid', 'umt'].forEach(function (k) {
+            if (payload.ctx[k] !== undefined) out[k] = payload.ctx[k];
+          });
+          out.t = String(payload.t || out.t);
+          out._source = 'frida-real-device-buildParams+synthetic-identity';
+          out._synthetic = true;
+        } else {
+          out._syntheticError = syn.error || 'doSign failed';
+        }
+      } catch (e) {
+        out._syntheticError = errDetail(e);
+      }
+    }
     out._changed = changed;
     out._source = 'frida-real-device-buildParams';
     out._api = payload.api || '';
@@ -14583,6 +14609,19 @@ function invokeJnic(payload) {
 }
 
 rpc.exports = {
+  appCookies: function (url) {
+    var out = { cookie: '', error: null };
+    try {
+      Java.perform(function () {
+        try {
+          var CM = Java.use('android.webkit.CookieManager');
+          var s = CM.getInstance().getCookie(String(url || 'https://acs.m.taobao.com/'));
+          out.cookie = s === null ? '' : String(s);
+        } catch (e) { out.error = errDetail(e); }
+      });
+    } catch (e) { out.error = errDetail(e); }
+    return JSON.stringify(out);
+  },
   loginWua: function (payloadJson) {
     var out = {};
     try {
@@ -14721,7 +14760,7 @@ rpc.exports = {
         mreq.setApiName(payload.api);
         mreq.setVersion(payload.version || '1.0');
         mreq.setData(payload.data);
-        try { mreq.setNeedSession(false); } catch (e) {}
+        try { mreq.setNeedSession(payload.needSession !== false); } catch (e) {}
         out.reqApi = String(mreq.getApiName());
 
         // 3) headers
@@ -14747,7 +14786,29 @@ rpc.exports = {
         builder.ttid(ttid);
 
         out.step = 'syncRequest';
-        var resp = builder.syncRequest();
+        // 模拟身份：临时注册进 App 的 Mtop 实例，让 buildParams/签名与请求头一起使用新设备，
+        // 请求结束后恢复，避免污染 App 后续真实请求。
+        var ident = payload.forceIdentity ? payload.ctx : null;
+        var saved = null;
+        if (ident) {
+          saved = {};
+          try { saved.utdid = String(mtop.getUtdid() || ''); } catch (e) {}
+          try { saved.deviceId = String(mtop.getDeviceId() || ''); } catch (e) {}
+          try { saved.ttid = String(mtop.getTtid() || ''); } catch (e) {}
+          try { if (ident.utdid) mtop.registerUtdid(String(ident.utdid)); } catch (e) { out.identityError = 'utdid:' + e; }
+          try { if (ident.deviceId) mtop.registerDeviceId(String(ident.deviceId)); } catch (e) { out.identityError = 'deviceId:' + e; }
+          try { if (ident.ttid) mtop.registerTtid(String(ident.ttid)); } catch (e) { out.identityError = 'ttid:' + e; }
+        }
+        var resp;
+        try {
+          resp = builder.syncRequest();
+        } finally {
+          if (saved) {
+            try { if (saved.utdid) mtop.registerUtdid(saved.utdid); } catch (e) {}
+            try { if (saved.deviceId) mtop.registerDeviceId(saved.deviceId); } catch (e) {}
+            try { if (saved.ttid) mtop.registerTtid(saved.ttid); } catch (e) {}
+          }
+        }
         out.step = 'done';
         if (resp === null) { out.error = 'null response'; return; }
         try { out.retCode = String(resp.getRetCode()); } catch (e) {}

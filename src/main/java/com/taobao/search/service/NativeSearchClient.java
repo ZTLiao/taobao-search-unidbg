@@ -5,6 +5,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.taobao.search.model.ApiResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -52,6 +53,13 @@ public class NativeSearchClient {
     @Value("${mtop.ttid:231200@taobao_android_10.69.10}")
     private String ttid;
 
+    /** false=把模拟画像身份临时注册进 App 的 Mtop 实例；true=完全跟随真机。 */
+    @Value("${sign.rpc.sync-device:false}")
+    private boolean syncDevice;
+
+    @Autowired(required = false)
+    private HumanBehaviorSimulator human;
+
     public boolean isConfigured() {
         return nativeSearchUrl != null && !nativeSearchUrl.trim().isEmpty();
     }
@@ -70,13 +78,34 @@ public class NativeSearchClient {
             return ApiResponse.fail(api, "native",
                     "sign.rpc.native-search-url 未配置：请指向 frida bridge 的 /api/search/native");
         }
+        try {
+            JSONObject jo = rawCall(api, version, data, method);
+            return toApiResponse(api, jo);
+        } catch (Exception e) {
+            log.warn("原生搜索失败: {}", e.getMessage());
+            return ApiResponse.fail(api, "native", nativeSearchUrl, "原生搜索失败: " + e.getMessage());
+        }
+    }
+
+    /** 原始调用：返回 bridge 的完整 JSON（登录解析需要保留 data/ret 原文）。 */
+    public JSONObject rawCall(String api, String version, String data, String method) throws Exception {
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         body.put("api", api);
         body.put("version", version == null ? "1.0" : version);
         body.put("data", data);
         body.put("method", method == null ? "GET" : method);
         body.put("ttid", ttid);
-        body.put("headers", new LinkedHashMap<String, String>()); // 游客态：不注入登录头
+        body.put("needSession", true); // 图片/登录接口需要 App 当前会话
+        body.put("headers", new LinkedHashMap<String, String>()); // 使用 App 自己的会话/签名
+        body.put("forceIdentity", !syncDevice);
+        if (!syncDevice && human != null) {
+            Map<String, String> ctx = new LinkedHashMap<String, String>();
+            ctx.put("utdid", human.sessionUtdid());
+            ctx.put("deviceId", human.sessionDeviceId());
+            ctx.put("umt", human.sessionUmt());
+            ctx.put("ttid", human.effectiveTtid(ttid));
+            body.put("ctx", ctx);
+        }
 
         HttpURLConnection conn = null;
         try {
@@ -84,7 +113,7 @@ public class NativeSearchClient {
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setConnectTimeout(timeoutMs);
-            conn.setReadTimeout(timeoutMs);
+            conn.setReadTimeout(Math.max(timeoutMs, 60000));
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
             OutputStream os = conn.getOutputStream();
             os.write(JSON.toJSONString(body).getBytes("UTF-8"));
@@ -95,13 +124,8 @@ public class NativeSearchClient {
             InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
             String raw = readAll(is);
             JSONObject jo = JSON.parseObject(raw);
-            if (jo == null) {
-                return ApiResponse.fail(api, "native", nativeSearchUrl, "原生搜索返回非 JSON: " + raw);
-            }
-            return toApiResponse(api, jo);
-        } catch (Exception e) {
-            log.warn("原生搜索失败: {}", e.getMessage());
-            return ApiResponse.fail(api, "native", nativeSearchUrl, "原生搜索失败: " + e.getMessage());
+            if (jo == null) throw new IllegalStateException("原生栈返回非 JSON: " + raw);
+            return jo;
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -128,12 +152,36 @@ public class NativeSearchClient {
                 JSONObject d = JSON.parseObject(dataStr);
                 if (d != null) {
                     for (Map.Entry<String, Object> e : d.entrySet()) raw.put(e.getKey(), e.getValue());
+                    // 新版拍立淘是模板响应：商品在 combos[].insertItems[]。
+                    com.alibaba.fastjson.JSONArray combos = d.getJSONArray("combos");
+                    if (combos != null) {
+                        for (int i = 0; i < combos.size(); i++) {
+                            JSONObject combo = combos.getJSONObject(i);
+                            for (String listKey : new String[]{"insertItems", "pages"}) {
+                                com.alibaba.fastjson.JSONArray ins = combo == null ? null
+                                        : combo.getJSONArray(listKey);
+                                if (ins == null) continue;
+                                for (int j = 0; j < ins.size(); j++) {
+                                    JSONObject it = ins.getJSONObject(j);
+                                    if (it != null) {
+                                        Map<String, Object> m = new LinkedHashMap<String, Object>();
+                                        for (Map.Entry<String, Object> e : it.entrySet()) m.put(e.getKey(), e.getValue());
+                                        m.putIfAbsent("comboTitle", combo.getString("title"));
+                                        items.add(m);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // 兼容常见商品列表字段
-                    Object listObj = d.get("items");
-                    if (listObj == null) listObj = d.get("list");
-                    if (listObj instanceof List) {
-                        for (Object o : (List<?>) listObj) {
-                            if (o instanceof Map) items.add((Map<String, Object>) o);
+                    if (items.isEmpty()) {
+                        for (String key : new String[]{"result", "resultList", "items", "list", "auctions"}) {
+                            Object listObj = d.get(key);
+                            if (!(listObj instanceof List)) continue;
+                            for (Object o : (List<?>) listObj) {
+                                if (o instanceof Map) items.add((Map<String, Object>) o);
+                            }
+                            if (!items.isEmpty()) break;
                         }
                     }
                 }
@@ -150,15 +198,43 @@ public class NativeSearchClient {
         if (retCode != null) meta.put("retCode", retCode);
         if (jo.getString("reqApi") != null) meta.put("reqApi", jo.getString("reqApi"));
         meta.put("requestStack", "app-native-anetwork");
-        meta.put("session", "guest-no-login");
+        meta.put("session", "app-context");
         String gatewayRet = success ? "SUCCESS"
                 : (errContains(err, "USER_VALIDATE") || errContains(err, "TRAFFIC_LIMIT") || errContains(err, "ANTI_ATTACK")
                     ? "RISK_CONTROL" : "FAIL");
         String hint = success ? null
-                : "App 原生栈已发起请求（游客态），但被服务端 bixi 风控拦截。"
-                  + "这是环境风控状态非代码缺陷：可在真机/模拟器风控允许时刻重试，或注入有效 x5sec/cookie。";
-        r.withDiagnostics(gatewayRet, "guest", 1, hint, null, meta);
+                : "App 原生栈已发起请求；若仍要求验证，先在真机 App 完成登录/验证或稍后重试。"
+                  + "ANDROID_SYS_API_41X_ANTI_ATTACK 属于 App 侧风控，不是本地签名失败。";
+        r.withDiagnostics(gatewayRet, "app-context", 1, hint, null, meta);
         return r;
+    }
+
+    /**
+     * 从 App 自身 WebView CookieManager 取指定站点 Cookie（含 x5secdata）。
+     * 手工 HTTP 链路用它补 bixi 验证 Cookie；取不到时返回空串。
+     */
+    public String appCookieFor(String url) {
+        if (!isConfigured()) return "";
+        String base = nativeSearchUrl;
+        int cut = base.indexOf("/api/search/");
+        if (cut > 0) base = base.substring(0, cut);
+        HttpURLConnection conn = null;
+        try {
+            String endpoint = base + "/app-cookies?url="
+                    + java.net.URLEncoder.encode(url, "UTF-8");
+            conn = (HttpURLConnection) new URL(endpoint).openConnection();
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(5000);
+            String raw = readAll(conn.getInputStream());
+            JSONObject jo = JSON.parseObject(raw);
+            String ck = jo == null ? null : jo.getString("cookie");
+            return ck == null ? "" : ck;
+        } catch (Exception e) {
+            log.debug("取 App Cookie 失败: {}", e.getMessage());
+            return "";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private static boolean errContains(String s, String needle) {

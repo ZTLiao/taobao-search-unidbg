@@ -55,6 +55,10 @@ public class MtopHttpClient {
     @Value("${mtop.token-handshake.max-retries:2}")
     private int maxRetries;
 
+    /** App 协议前先用 H5 网关做一次游客握手，补齐 cookie2/x5secdata 等浏览环境 Cookie。 */
+    @Value("${mtop.app.bootstrap-h5-token:true}")
+    private boolean bootstrapH5Token;
+
     /** 协议模式：h5=标准 H5 网关（MD5 sign）；app=App 网关（acs /gw/，x-sign + 四头） */
     @Value("${mtop.protocol:h5}")
     private String protocol;
@@ -89,11 +93,39 @@ public class MtopHttpClient {
     public ApiResponse call(String api, String version, Map<String, Object> bizParams,
                             String backend, boolean simulate,
                             String injectToken, String injectCookie) {
+        return callInternal(api, version, bizParams, backend, simulate, injectToken, injectCookie, protocol, null);
+    }
+
+    /** 强制走 App 网关（图片搜索等原生业务），不受全局 mtop.protocol 影响。 */
+    public ApiResponse callApp(String api, String version, Map<String, Object> bizParams,
+                               String backend, boolean simulate,
+                               String injectToken, String injectCookie) {
+        return callInternal(api, version, bizParams, backend, simulate, injectToken, injectCookie, "app", null);
+    }
+
+    /** 调用方已完成 data 序列化，按全局 protocol（h5/app）发送。 */
+    public ApiResponse callRaw(String api, String version, String data,
+                               String backend, boolean simulate,
+                               String injectToken, String injectCookie) {
+        return callInternal(api, version, null, backend, simulate, injectToken, injectCookie, protocol, data);
+    }
+
+    /** 调用方已完成 data 序列化（登录签名必须与发送字节同源）。 */
+    public ApiResponse callAppRaw(String api, String version, String data,
+                                  String backend, boolean simulate,
+                                  String injectToken, String injectCookie) {
+        return callInternal(api, version, null, backend, simulate, injectToken, injectCookie, "app", data);
+    }
+
+    private ApiResponse callInternal(String api, String version, Map<String, Object> bizParams,
+                                     String backend, boolean simulate,
+                                     String injectToken, String injectCookie, String protocolMode,
+                                     String rawData) {
         if (notEmpty(injectToken) || notEmpty(injectCookie)) {
             tokenManager.applyInjected(injectToken, injectCookie);
         }
 
-        final String data = JSON.toJSONString(bizParams);
+        final String data = rawData != null ? rawData : JSON.toJSONString(bizParams);
         final String backendUsed = signerRouter.backendName(backend);
         final boolean needToken = signerRouter.needsToken(backend);
         final int maxAttempts = (handshakeEnabled && needToken) ? Math.max(1, maxRetries + 1) : 1;
@@ -112,7 +144,10 @@ public class MtopHttpClient {
             String uid = loginSession == null ? "" : loginSession.mtopUid();
             // rpc 后端会从真机同步设备身份，ttid 必须一起同步，保证签名 INPUT/form/header/data 同源
             String effTtid = human.effectiveTtid(ttid);
-            boolean appMode = "app".equalsIgnoreCase(protocol);
+            boolean appMode = "app".equalsIgnoreCase(protocolMode);
+            if (appMode && bootstrapH5Token && attempt == 1 && !tokenManager.hasToken()) {
+                bootstrapH5Guest(utdid);
+            }
             // token 始终透传给签名后端（h5 用它算 sign，rpc 签名服务可能也需要）；
             // needToken 只决定本客户端是否驱动「拿 token → 重算 sign → 重试」握手闭环
             String token = tokenManager.token();
@@ -120,16 +155,28 @@ public class MtopHttpClient {
             // 签名与请求头必须看到同一份 Cookie：token 握手 cookie + 短信登录 cookie。
             String finalCookie = mergeCookie(cookie,
                     loginSession != null && loginSession.hasCookie() ? loginSession.cookieHeader() : null);
+            // App 协议不用 H5 token：带 _m_h5_tk 会让网关按 H5 校验并与 app x-sign 冲突。
+            if (appMode) finalCookie = stripH5Token(finalCookie);
 
             // 设备身份三要素：签名 payload 与 HTTP 头必须共用同一组值，
             // 否则 native x-sign 校验 utdid/deviceId 不一致 -> FAIL_SYS_ILLEGAL_SIGN
             SignContext signCtx = new SignContext(utdid, deviceId, sid, uid, effTtid,
-                    "openappkey=DEFAULT_AUTH", "27", human.sessionLat(), human.sessionLng());
+                    "openappkey=DEFAULT_AUTH", "27", human.sessionLat(), human.sessionLng())
+                    .withUmt(human.sessionUmt());
             Map<String, String> sign = signerRouter.sign(api, version, appKey, t, data,
                     backend, token, finalCookie, signCtx);
             signMeta = extractMeta(sign);
+            // rpc 签名与 buildParams 同源：form 的 identity 必须采用签名结果。
+            if ("rpc".equals(backend)) {
+                if (notEmpty(sign.get("sid"))) sid = sign.get("sid");
+                if (notEmpty(sign.get("uid"))) uid = sign.get("uid");
+                if (notEmpty(sign.get("utdid"))) utdid = sign.get("utdid");
+                if (notEmpty(sign.get("deviceId"))) deviceId = sign.get("deviceId");
+                if (notEmpty(sign.get("ttid"))) effTtid = sign.get("ttid");
+                if (notEmpty(sign.get("x-app-ver"))) appVersion = sign.get("x-app-ver");
+            }
 
-            Map<String, String> params = buildParams(api, version, t, data, sign);
+            Map<String, String> params = buildParams(api, version, t, data, sign, appMode);
             if (appMode) {
                 params.put("sid", sid == null ? "" : sid);
                 params.put("uid", uid);
@@ -192,7 +239,7 @@ public class MtopHttpClient {
                 //             触发 FAIL_SYS_REQUEST_EXPIRED；±120s 内均接受。
                 // 带齐且 m-t=t 后，协议层被突破，直接落到 FAIL_SYS_USER_VALIDATE
                 // (bx-action=login) —— 即登录态层，与真机 UI 搜索卡在同一关。
-                String mSign = pickSign(sign);
+                String mSign = pickSign(sign, true);
                 if (mSign == null || mSign.isEmpty()) mSign = String.valueOf(t);
                 headers.put("m-pv", "8.1.0");
                 headers.put("m-appkey", appKey);
@@ -200,16 +247,31 @@ public class MtopHttpClient {
                 headers.put("m-t", String.valueOf(t));
                 log.debug("[{}] m-* 协议头族已附加 m-pv=8.1.0 m-t={}", api, t);
             } else {
-                url = gateway + api + "/" + version + "/?" + encode(params);
+                // H5 网关：图片 Base64 会让 data 达到数十 KB，若全部塞进 URL 会被 reset。
+                // data 放 POST body，其余参数留在 query；签名仍覆盖完整 data。
+                Map<String, String> query = new LinkedHashMap<String, String>(params);
+                String bodyData = query.remove("data");
+                url = gateway + api + "/" + version + "/?" + encode(query);
+                params.put("__body_data__", bodyData == null ? "" : bodyData);
             }
             lastUrl = url;
             if (simulate) human.humanDelay();
 
-            RawResponse rr = post(url, headers, encode(params));
+            String requestBody;
+            if (appMode) {
+                requestBody = encode(params);
+            } else {
+                requestBody = "data=" + urlEncode(params.get("__body_data__"));
+            }
+            RawResponse rr = post(url, headers, requestBody);
             boolean tokenUpdated = tokenManager.absorb(rr.setCookies);
 
             ApiResponse parsed = parse(api, backendUsed, url, rr.body);
             String gatewayRet = classify(parsed.getRet());
+            if ("RISK_CONTROL".equals(gatewayRet)
+                    && "login".equalsIgnoreCase(rr.headers.get("bx-action"))) {
+                gatewayRet = "LOGIN_REQUIRED";
+            }
             String line = String.format("attempt#%d ret=%s tokenUpdated=%s token=%s",
                     attempt, gatewayRet, tokenUpdated,
                     tokenManager.hasToken() ? "present" : "none");
@@ -247,19 +309,19 @@ public class MtopHttpClient {
 
     /** 组装网关参数：h5 模式为标准 H5 query；app 模式附加 utdid/uid/sid（进 form body） */
     private Map<String, String> buildParams(String api, String version, long t,
-                                            String data, Map<String, String> sign) {
+                                            String data, Map<String, String> sign, boolean appMode) {
         Map<String, String> p = new LinkedHashMap<String, String>();
         p.put("jsv", "2.7.2");
         p.put("appKey", appKey);
         p.put("t", String.valueOf(t));
-        p.put("sign", pickSign(sign));
+        p.put("sign", pickSign(sign, appMode));
         p.put("api", api);
         p.put("v", version);
         p.put("type", TaobaoConstants.API_TYPE_JSON);
         p.put("dataType", TaobaoConstants.API_TYPE_JSON);
         p.put("ttid", human.effectiveTtid(ttid));
         p.put("data", data);
-        if ("app".equalsIgnoreCase(protocol)) {
+        if (appMode) {
             // 真机 InnerProtocolParamBuilderImpl.buildParams 实测公共参数（未登录场景）：
             //   appKey=21646297, utdid(24), deviceId/sid/uid=null(未登录但仍在 form 中),
             //   umt(umid 设备指纹), extdata=openappkey=DEFAULT_AUTH, x-features=27,
@@ -284,8 +346,8 @@ public class MtopHttpClient {
         return p;
     }
 
-    private String pickSign(Map<String, String> sign) {
-        if ("app".equalsIgnoreCase(protocol)) {
+    private String pickSign(Map<String, String> sign, boolean appMode) {
+        if (appMode) {
             // App 协议：sign 位放 native x-sign
             String s = sign.get("x-sign");
             if (s == null) s = sign.get("mtop_sign");
@@ -298,14 +360,45 @@ public class MtopHttpClient {
         return s == null ? "" : s;
     }
 
+    /**
+     * App 网关前的游客环境引导：用 H5 网关 + H5 appKey 调一次 suggest，
+     * 只吸收 Set-Cookie（_m_h5_tk/cookie2/x5secdata 等），不把 H5 的 MD5 sign 带到 app 请求。
+     */
+    private void bootstrapH5Guest(String utdid) {
+        try {
+            String api = "mtop.taobao.wsearch.suggest";
+            long t = System.currentTimeMillis() / 1000;
+            String data = "{\"q\":\"iphone\",\"page\":1}";
+            // token 必须与最终请求同一 Cookie 上下文：把登录 Cookie 一并带上，
+            // 否则游客 token 遇到登录 cookie2 会被判 SESSION_EXPIRED。
+            String bootCookie = mergeCookie(tokenManager.cookie(),
+                    loginSession != null && loginSession.hasCookie() ? loginSession.cookieHeader() : null);
+            Map<String, String> sign = signerRouter.sign(api, "1.0", TaobaoConstants.APP_KEY_ALT,
+                    t, data, "h5", null, bootCookie);
+            Map<String, String> q = buildParams(api, "1.0", t, data, sign, false);
+            q.put("appKey", TaobaoConstants.APP_KEY_ALT);
+            String bodyData = q.remove("__body_data__");
+            if (bodyData == null) bodyData = data;
+            String url = TaobaoConstants.MTOP_GATEWAY + api + "/1.0/?" + encode(q);
+            Map<String, String> headers = human.headers(human.effectiveTtid(ttid), utdid);
+            if (bootCookie != null && !bootCookie.isEmpty()) headers.put("Cookie", bootCookie);
+            RawResponse rr = post(url, headers, "data=" + urlEncode(bodyData));
+            boolean updated = tokenManager.absorb(rr.setCookies);
+            log.info("bootstrapH5Guest tokenUpdated={} cookies={}", updated, rr.setCookies.size());
+        } catch (Exception e) {
+            log.warn("bootstrapH5Guest 失败（不阻断 app 请求）: {}", e.getMessage());
+        }
+    }
+
     /** 探测握手：_token 为空时发一次最小请求，仅用于换取 Set-Cookie */
     private void probeHandshake(String api, String version, String backend, String utdid) {
         long t = System.currentTimeMillis() / 1000;
         Map<String, String> sign = signerRouter.sign(api, version, appKey, t, "{}",
                 backend, null, null);
-        Map<String, String> params = buildParams(api, version, t, "{}", sign);
+        boolean appMode = "app".equalsIgnoreCase(protocol);
+        Map<String, String> params = buildParams(api, version, t, "{}", sign, appMode);
         String url = gateway + api + "/" + version + "/"
-                + ("app".equalsIgnoreCase(protocol) ? "" : "?" + encode(params));
+                + (appMode ? "" : "?" + encode(params));
         RawResponse rr = post(url, human.headers(human.effectiveTtid(ttid), utdid), encode(params));
         boolean ok = tokenManager.absorb(rr.setCookies);
         log.info("probeHandshake tokenUpdated={}", ok);
@@ -344,7 +437,8 @@ public class MtopHttpClient {
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setConnectTimeout(15000);
-            conn.setReadTimeout(20000);
+            // 图片请求 data 大、网关排队更久；文本请求不会因此变慢。
+            conn.setReadTimeout(45000);
             conn.setInstanceFollowRedirects(false);
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 conn.setRequestProperty(e.getKey(), e.getValue());
@@ -430,6 +524,10 @@ public class MtopHttpClient {
         if ("TOKEN_REQUIRED".equals(gatewayRet)) {
             return "已触发 H5 token 握手但未通过：检查网关是否下发 _m_h5_tk(Set-Cookie)，"
                     + "或注入自有 token/cookie（mtop.token / 请求体 token）";
+        }
+        if ("LOGIN_REQUIRED".equals(gatewayRet)) {
+            return "淘宝要求登录态：注入已登录 Cookie（POST /api/token {\"cookie\":\"cookie2=...; unb=...\"}）"
+                    + "或在已登录 App/浏览器会话中取 Cookie；游客 Cookie 不足以通过图片搜索。";
         }
         if ("RISK_CONTROL".equals(gatewayRet)) {
             String r = rawRet == null ? "" : rawRet.toUpperCase(Locale.ROOT);
@@ -530,5 +628,19 @@ public class MtopHttpClient {
         String p = part.trim();
         int eq = p.indexOf('=');
         if (eq > 0) jar.put(p.substring(0, eq).trim(), p.substring(eq + 1).trim());
+    }
+
+    /** 去掉 H5 专用 token Cookie，仅保留设备/会话 Cookie。 */
+    private static String stripH5Token(String cookie) {
+        if (!notEmpty(cookie)) return cookie;
+        StringBuilder sb = new StringBuilder();
+        for (String part : cookie.split(";")) {
+            String p = part.trim();
+            if (p.startsWith("_m_h5_tk=") || p.startsWith("_m_h5_tk_enc=")) continue;
+            if (p.isEmpty()) continue;
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(p);
+        }
+        return sb.toString();
     }
 }

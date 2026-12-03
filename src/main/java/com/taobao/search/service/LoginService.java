@@ -2,8 +2,11 @@ package com.taobao.search.service;
 
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
+import com.taobao.search.config.DeviceProfileService;
+import com.taobao.search.config.TaobaoConstants;
 import com.taobao.search.login.ClientLoginRequest;
 import com.taobao.search.login.LoginPhone;
+import com.taobao.search.login.PasswordCipher;
 import com.taobao.search.login.RealDeviceProfile;
 import com.taobao.search.sign.SignContext;
 import com.taobao.search.sign.SignerRouter;
@@ -52,6 +55,15 @@ public class LoginService {
     static final String API_LOGOUT = "mtop.alibaba.havana.login.logout";
     static final String API_TOKEN_GET = "mtop.taobao.login.token.get";
     static final String API_AUTOLOGIN = "mtop.alibaba.havana.login.autologin";
+    // RpcRequest.setNewMtopApi() 会把这两个旧名映射为 havana 新名，见 ApiConstants$ApiName$1。
+    static final String API_PASSWORD = "mtop.alibaba.havana.login.passwordlogin";
+    static final String API_QR_GEN = "mtop.taobao.commonuse.mloginService.genQrCode";
+    static final String API_QR_LOGIN = "mtop.taobao.commonuse.mloginService.qrcodelogin";
+    static final String API_QR_LOGIN_SM2 = "mtop.alibaba.havana.login.qrcodelogin";
+    static final String API_FACE_SCAN = "mtop.alibaba.havana.login.prescanfacelogin";
+    static final String API_FACE_LOGIN = "com.taobao.mtop.mloginService.mloginTokenLogin";
+    static final String API_FACE_LOGIN_SM2 = "mtop.alibaba.havana.login.mlogintokenlogin";
+    static final String API_UCC_TOKEN_LOGIN = "mtop.com.taobao.mloginservice.unifyssotokenlogin";
 
     @Value("${login.gateway:https://acs.m.taobao.com/gw/}")
     private String gateway;
@@ -61,6 +73,19 @@ public class LoginService {
 
     @Autowired
     private LoginSession session;
+
+    @Autowired(required = false)
+    private HumanBehaviorSimulator human;
+
+    @Autowired
+    private MtopHttpClient mtop;
+
+    @Autowired(required = false)
+    private NativeSearchClient nativeClient;
+
+    /** native=真机 App 原生 Mtop 栈（推荐，需 frida bridge）；http=手工签名 form。 */
+    @Value("${login.transport:http}")
+    private String loginTransport;
 
     @Value("${mtop.app-key:21646297}")
     private String appKey;
@@ -92,13 +117,20 @@ public class LoginService {
     @Value("${login.timeout-ms:30000}")
     private int timeoutMs;
 
+    @Value("${mtop.protocol:h5}")
+    private String mtopProtocol;
+
+    /** 默认用 profile 真机身份；true 时改用搜索会话身份（实验开关）。 */
+    @Value("${login.use-session-identity:false}")
+    private boolean useSessionIdentity;
+
     @Value("${login.sdk-version:android_5.3.15}")
     private String sdkVersion;
 
-    @Value("${login.device-model:22081212C}")
+    @Value("${login.device-model:SM-S9280}")
     private String deviceModel;
 
-    @Value("${login.device-brand:Xiaomi}")
+    @Value("${login.device-brand:samsung}")
     private String deviceBrand;
 
     @Value("${login.login-device-brand:}")
@@ -162,22 +194,35 @@ public class LoginService {
     @Value("${login.device-token-sign:true}")
     private boolean deviceTokenSignEnabled;
 
-    /** 真机 App 抓包快照；设置后优先于所有静态配置，实现设备态同源。 */
-    @Value("${login.device-profile:}")
-    private String deviceProfilePath;
+    @Autowired(required = false)
+    private DeviceProfileService deviceProfile;
 
+    /** 二维码边长为像素提示值；响应仍以网关下发的图片/短链为准。 */
+    @Value("${login.qr-size:400}")
+    private int qrSize;
+
+    /** 测试可直接注入；生产由 DeviceProfileService 统一加载。 */
     private volatile RealDeviceProfile profile;
+
     private RealDeviceProfile profile() {
-        if (profile == null) profile = RealDeviceProfile.load(deviceProfilePath);
-        return profile;
+        if (profile != null) return profile;
+        return deviceProfile == null ? null : deviceProfile.get();
     }
 
     /** 移动端 UA：模拟量产 Xiaomi 10.69.10，避免暴露模拟器/PC 形态 */
+    /** unidbg 必须使用与签名引擎同一组会话设备身份；profile 保留给 rpc 真机。 */
+    private boolean useSessionIdentity() {
+        return useSessionIdentity && human != null
+                && "unidbg".equals(signerRouter.backendName(signBackend));
+    }
+
     private String userAgent() {
+        if (useSessionIdentity()) return human.appUa();
         RealDeviceProfile p = profile();
+        if (p != null && notEmpty(p.appUa)) return p.appUa;
         String brand = p != null && notEmpty(p.deviceBrand) ? p.deviceBrand : deviceBrand;
         String model = p != null && notEmpty(p.deviceModel) ? p.deviceModel : deviceModel;
-        String os = p != null && notEmpty(p.osVersion) ? p.osVersion : "13";
+        String os = p != null && notEmpty(p.osVersion) ? p.osVersion : "14";
         return "MTOPSDK/3.1.1.7 (Android;" + os + ";" + brand + ";" + model + ") DeviceType(Phone)";
     }
 
@@ -207,7 +252,7 @@ public class LoginService {
         if (p != null) {
             if (notEmpty(p.utdid)) d.utdid = p.utdid;
             if (notEmpty(p.deviceId)) d.deviceId = p.deviceId;
-            if (notEmpty(p.umt)) d.umidToken = p.umidToken;
+            if (notEmpty(p.umt)) d.umidToken = p.umt;
             if (notEmpty(p.umidToken)) d.umidToken = p.umidToken;
             if (notEmpty(p.appKey)) d.appKey = p.appKey;
             if (notEmpty(p.ttid)) d.ttid = p.ttid;
@@ -218,6 +263,7 @@ public class LoginService {
             if (notEmpty(p.loginDeviceBrand)) d.loginDeviceBrand = p.loginDeviceBrand;
             if (notEmpty(p.screenSize)) d.screenSize = p.screenSize;
             if (notEmpty(p.osVersion)) d.osVersion = p.osVersion;
+            if (notEmpty(p.locale)) d.locale = p.locale;
             if (notEmpty(p.apdId)) d.apdId = p.apdId;
             if (notEmpty(p.hid)) d.hid = p.hid;
             d.site = p.site;
@@ -226,6 +272,14 @@ public class LoginService {
             if (notEmpty(p.apiReferer)) d.apiReferer = p.apiReferer;
             if (notEmpty(p.supportNewWebBridge)) d.supportNewWebBridge = p.supportNewWebBridge;
             if (notEmpty(p.firstLogin)) d.firstLogin = p.firstLogin;
+        }
+        if (useSessionIdentity()) {
+            d.utdid = human.sessionUtdid();
+            d.deviceId = human.sessionDeviceId();
+            d.umidToken = human.sessionUmt();
+            d.ttid = human.effectiveTtid(ttid);
+            d.appVersion = p != null && notEmpty(p.appVersion) ? p.appVersion : TaobaoConstants.APP_VERSION;
+            d.osVersion = p != null && notEmpty(p.osVersion) ? p.osVersion : "14";
         }
         if (notEmpty(session.mtopUid())) d.hid = session.mtopUid();
         return d;
@@ -256,8 +310,21 @@ public class LoginService {
 
     private static boolean notEmpty(String s) { return s != null && !s.trim().isEmpty(); }
 
-    /** 与登录请求同一次调用的 SG 20102 WUA；失败时返回空结构而不是编造 token。 */
+    /** 与登录请求同一次调用的 SG 20102 WUA；失败时拒绝发送，不编造 token。 */
+    /**
+     * WUA(20102) 在部分 unidbg 初始化顺序下会先于 70102 执行；先按本次请求
+     * 设备身份配置 JNI，否则 20102 以空身份初始化，x-umt 全零且 x-sign 与之不一致。
+     */
+    private void prepareSigner() {
+        if (!useSessionIdentity()) return;
+        ClientLoginRequest.Device d = device();
+        SignContext ctx = new SignContext(d.utdid, d.deviceId, session.mtopSid(), session.mtopUid(),
+                d.ttid, "openappkey=DEFAULT_AUTH", "27", loginLat, loginLng).withUmt(d.umidToken);
+        signerRouter.prepare(signBackend, ctx);
+    }
+
     private ClientLoginRequest.Wua wua(long nowMs) {
+        prepareSigner();
         String ts = String.valueOf(nowMs);
         RealDeviceProfile p = profile();
         if ("snapshot".equalsIgnoreCase(wuaSource)) {
@@ -288,6 +355,26 @@ public class LoginService {
         LoginResult r = call(API_PRELOGIN, data, false, false, null, null);
         r.wuaLen = w.value.length();
         return r;
+    }
+
+    /** 诊断：同一 data 改走 MtopHttpClient 的 App 传输，用于区分 data/sign 与登录 HTTP 组装。 */
+    public com.taobao.search.model.ApiResponse preloginViaMtop(String phone, String phoneCode, String countryCode) {
+        LoginPhone target = LoginPhone.parse(phone, phoneCode, countryCode);
+        long now = System.currentTimeMillis();
+        String trace = "pre_" + now;
+        try {
+            ClientLoginRequest.Wua w = wua(now);
+            ClientLoginRequest.Wua rp = wua(System.currentTimeMillis());
+            ClientLoginRequest.Device dev = device();
+            signDeviceToken(dev, false, now);
+            String data = ClientLoginRequest.preloginData(dev, now, trace, w, rp);
+            JSONObject probe = JSON.parseObject(data);
+            probe.remove("riskControlInfo");
+            String backend = "h5".equalsIgnoreCase(mtopProtocol) ? "h5" : signBackend;
+            return mtop.callRaw(API_PRELOGIN, V, probe.toJSONString(), backend, false, null, null);
+        } catch (Exception e) {
+            return com.taobao.search.model.ApiResponse.fail(API_PRELOGIN, signBackend, e.toString());
+        }
     }
 
     public LoginResult sendCode(String phone) {
@@ -340,6 +427,236 @@ public class LoginService {
                 now, trace, w, rp, false);
         LoginResult r = call(API_LOGIN, data, true, target.international(), smsSid);
         r.wuaLen = w.value.length();
+        return r;
+    }
+
+    /**
+     * 密码登录：UserLoginServiceImpl.buildPwdLoginRequest。
+     * 密码只在本机用内置公钥加密，随后由网关校验；服务端不保存明文。
+     */
+    public LoginResult passwordLogin(String loginId, String password) {
+        if (!notEmpty(loginId)) return localFailure(API_PASSWORD, "密码登录身份不能为空");
+        if (password == null || password.isEmpty())
+            return localFailure(API_PASSWORD, "密码不能为空");
+        long now = System.currentTimeMillis();
+        String trace = "pwd_" + now;
+        ClientLoginRequest.Wua w;
+        ClientLoginRequest.Wua rp;
+        String encrypted;
+        try {
+            w = wua(now);
+            rp = wua(System.currentTimeMillis());
+            encrypted = PasswordCipher.encrypt(password);
+        } catch (Exception e) {
+            return localError(API_PASSWORD, e);
+        }
+        ClientLoginRequest.Device dev = device();
+        signDeviceToken(dev, false, now);
+        String data = ClientLoginRequest.passwordData(dev, loginId, encrypted, now, trace, w, rp);
+        LoginResult r = call(API_PASSWORD, data, true, null, null);
+        r.wuaLen = w.value.length();
+        return r;
+    }
+
+    /**
+     * 生成二维码：UIHavanaComponent.genQrCode。
+     * token 留在服务端，对应 App 的 QrLoginTask2/UIDataComponent 状态。
+     */
+    public LoginResult startQrLogin() {
+        session.clearQr();
+        long now = System.currentTimeMillis();
+        ClientLoginRequest.Wua w;
+        try { w = wua(now); }
+        catch (Exception e) { return localError(API_QR_GEN, e); }
+        ClientLoginRequest.Device dev = device();
+        signDeviceToken(dev, false, now);
+        String data = ClientLoginRequest.qrCodeData(dev, now, w, qrSize);
+        LoginResult r = call(API_QR_GEN, data, false, false, null, null);
+        r.wuaLen = w.value.length();
+        if (!r.success || r.loginData == null) return r;
+        JSONObject value = r.loginData.getJSONObject("returnValue");
+        if (value == null) {
+            r.success = false;
+            r.ret = "QR_GEN_EMPTY::响应缺少 returnValue";
+            return r;
+        }
+        String token = value.getString("token");
+        if (!notEmpty(token)) {
+            r.success = false;
+            r.ret = "QR_GEN_EMPTY::响应缺少 token";
+            return r;
+        }
+        int poll = value.getIntValue("pollMilliseconds");
+        if (poll < 2000) poll = 2000;
+        if (poll > 5000) poll = 5000;
+        r.qrToken = token;
+        r.qrCodeUrl = value.getString("qrCodeUrl");
+        r.qrCodeImgUrl = value.getString("qrCodeImgUrl");
+        r.qrPollMs = poll;
+        r.qrState = "WAITING";
+        session.startQr(token, r.qrCodeUrl, r.qrCodeImgUrl, poll);
+        return r;
+    }
+
+    /**
+     * 单次轮询：QrLoginTask2.run。
+     * 14030 继续等待；14031 已扫码继续；3000 且 returnValue 存在才成功；
+     * 其他码终止；H5 分支读取 LoginReturnData.h5Url。
+     */
+    public LoginResult pollQrLogin() {
+        if ("SUCCESS".equals(session.qrState()) && session.isLoggedIn()) {
+            LoginResult done = new LoginResult();
+            done.api = API_QR_LOGIN;
+            done.success = true;
+            done.loggedIn = true;
+            done.qrState = "SUCCESS";
+            done.ret = "SUCCESS::二维码登录已完成";
+            return done;
+        }
+        if (!session.qrActive() || !notEmpty(session.qrToken())) {
+            LoginResult r = localFailure(API_QR_LOGIN, "二维码不存在或已过期，请重新生成");
+            r.qrState = "EXPIRED";
+            return r;
+        }
+        String token = session.qrToken();
+        String api = token.startsWith("qr_code_sm2_") ? API_QR_LOGIN_SM2 : API_QR_LOGIN;
+        long now = System.currentTimeMillis();
+        ClientLoginRequest.Wua w;
+        try { w = wua(now); }
+        catch (Exception e) { return localError(api, e); }
+        ClientLoginRequest.Device dev = device();
+        signDeviceToken(dev, false, now);
+        String data = ClientLoginRequest.qrTokenLoginData(dev, token, "newQRCode", w);
+        LoginResult r = call(api, data, true, null, null);
+        r.qrToken = token;
+        if (r.success && r.loggedIn) {
+            r.qrState = "SUCCESS";
+        } else if ("H5".equals(r.actionType) || "UCC_H5".equals(r.actionType) || notEmpty(r.h5Url)) {
+            r.qrState = "H5";
+        } else if ("14030".equals(r.businessCode)) {
+            r.qrState = "WAITING";
+        } else if ("14031".equals(r.businessCode)) {
+            r.qrState = "SCANNED";
+        } else {
+            r.qrState = "FAILURE";
+        }
+        session.markQr(r.qrState, r.h5Url);
+        return r;
+    }
+
+    /** 停止本轮二维码，对应 UIDataComponent.stopQrLogin。 */
+    public void cancelQrLogin() {
+        session.clearQr();
+    }
+
+    /**
+     * 人脸第一步：preScanFaceLogin 获取 loginToken/scene/rpToken。
+     * rpToken 必须交给支付宝/淘宝官方人脸 SDK 消费，服务端不能代替活体采集。
+     */
+    public LoginResult startFaceLogin() {
+        long now = System.currentTimeMillis();
+        String trace = "face_" + now;
+        ClientLoginRequest.Wua w;
+        ClientLoginRequest.Wua rp;
+        try { w = wua(now); rp = wua(System.currentTimeMillis()); }
+        catch (Exception e) { return localError(API_FACE_SCAN, e); }
+        ClientLoginRequest.Device dev = device();
+        signDeviceToken(dev, false, now);
+        String data = ClientLoginRequest.faceScanData(dev, now, trace, w, rp);
+        LoginResult r = call(API_FACE_SCAN, data, false, false, null, null);
+        r.wuaLen = w.value.length();
+        if (!r.success || r.loginData == null) return r;
+        JSONObject value = r.loginData.getJSONObject("returnValue");
+        if (value == null) {
+            r.success = false;
+            r.ret = "FACE_SCAN_EMPTY::响应缺少 returnValue";
+            return r;
+        }
+        r.faceToken = value.getString("token");
+        r.scene = value.getString("scene");
+        JSONObject ext = value.getJSONObject("extMap");
+        if (ext != null) r.rpToken = ext.getString("scanFaceLoginRPToken");
+        if (!notEmpty(r.faceToken) || !notEmpty(r.rpToken)) {
+            r.success = false;
+            r.ret = "FACE_SCAN_EMPTY::响应缺少 token 或 scanFaceLoginRPToken";
+        }
+        return r;
+    }
+
+    /** 人脸第二步：官方 SDK 成功后用同一 loginToken 走 mloginTokenLogin。 */
+    public LoginResult confirmFaceLogin(String token, String scene) {
+        String api = token != null && token.startsWith("sm2_") ? API_FACE_LOGIN_SM2 : API_FACE_LOGIN;
+        if (!notEmpty(token)) return localFailure(api, "人脸 loginToken 不能为空");
+        long now = System.currentTimeMillis();
+        String trace = "face_" + now;
+        ClientLoginRequest.Wua w;
+        try { w = wua(now); }
+        catch (Exception e) { return localError(api, e); }
+        ClientLoginRequest.Device dev = device();
+        signDeviceToken(dev, false, now);
+        String data = ClientLoginRequest.faceTokenLoginData(dev, token, scene, now, trace, w);
+        return call(api, data, true, null, null);
+    }
+
+    /**
+     * H5/UCC 回调续接：渲染 H5 的 WebView 会拦截
+     * com.ali.user.sdk.webview.result?...&token=...&actionType=testAccountSso|unityTrustLogin
+     * 交给 UnifySsoLogin.tokenLogin。服务端接收用户粘贴的回跳 URL 后复刻该调用。
+     */
+    public LoginResult continueH5(String callbackUrl, String actionType, String token, String scene) {
+        Map<String, String> q = parseQuery(callbackUrl);
+        if (!notEmpty(actionType)) actionType = firstNonEmpty(q.get("actionType"), q.get("action"));
+        if (!notEmpty(token)) token = firstNonEmpty(q.get("token"), q.get("havana_iv_token"));
+        if (!notEmpty(scene)) scene = q.get("scene");
+        if (!notEmpty(token)) {
+            LoginResult r = localFailure(API_UCC_TOKEN_LOGIN, "回调 URL 中没有 token");
+            r.actionType = actionType;
+            return r;
+        }
+        if (token.length() > 8192) return localFailure(API_UCC_TOKEN_LOGIN, "token 过长");
+        String api = API_UCC_TOKEN_LOGIN;
+        long now = System.currentTimeMillis();
+        String trace = "h5_" + now;
+        ClientLoginRequest.Wua w;
+        try { w = wua(now); }
+        catch (Exception e) { return localError(api, e); }
+        ClientLoginRequest.Device dev = device();
+        signDeviceToken(dev, false, now);
+        String data = ClientLoginRequest.uccTokenLoginData(dev, token, now, trace, w);
+        // 与 buildWSecurityData() 一致，riskControlInfo 必须带当次 WUA（方法内部已使用 w）。
+        LoginResult r = call(api, data, true, null, null);
+        // 网关若返回新的动作（继续 H5/TOAST）优先保留；否则回显输入 actionType 便于诊断。
+        if (!notEmpty(r.actionType)) r.actionType = actionType;
+        r.scene = scene;
+        return r;
+    }
+
+    /** 兼容只贴 query 串或整段 URL；重复键取第一个。 */
+    static Map<String, String> parseQuery(String raw) {
+        Map<String, String> out = new LinkedHashMap<String, String>();
+        if (raw == null) return out;
+        String s = raw.trim();
+        int q = s.indexOf('?');
+        if (q >= 0) s = s.substring(q + 1);
+        int hash = s.indexOf('#');
+        if (hash >= 0) s = s.substring(0, hash);
+        for (String part : s.split("&")) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            try {
+                String key = java.net.URLDecoder.decode(part.substring(0, eq), "UTF-8");
+                String val = java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8");
+                if (!out.containsKey(key)) out.put(key, val);
+            } catch (Exception ignored) { }
+        }
+        return out;
+    }
+
+    private LoginResult localFailure(String api, String message) {
+        LoginResult r = new LoginResult();
+        r.api = api;
+        r.signBackend = signerRouter.backendName(signBackend);
+        r.ret = "LOCAL_ERROR::" + message;
         return r;
     }
 
@@ -435,13 +752,17 @@ public class LoginService {
                              String phone, String smsSid) {
         LoginResult r = new LoginResult();
         r.api = api;
+        if ("native".equalsIgnoreCase(loginTransport) && nativeClient != null && nativeClient.isConfigured()) {
+            return callNative(api, data, isLogin, phone);
+        }
         long t = System.currentTimeMillis() / 1000;
 
         RealDeviceProfile prof = profile();
         String effAppKey = prof != null && notEmpty(prof.appKey) ? prof.appKey : appKey;
         String effUtdid = prof != null && notEmpty(prof.utdid) ? prof.utdid : utdid;
         String effDeviceId = prof != null && notEmpty(prof.deviceId) ? prof.deviceId : deviceId;
-        String effUmt = prof != null && notEmpty(prof.umt) ? prof.umt : umt;
+        String effUmt = prof != null && notEmpty(prof.umt) ? prof.umt
+                : prof != null && notEmpty(prof.umidToken) ? prof.umidToken : umt;
         String effTtid = prof != null && notEmpty(prof.ttid) ? prof.ttid : ttid;
         String effAppVersion = prof != null && notEmpty(prof.appVersion) ? prof.appVersion : appVersion;
         String effExtdata = prof != null && notEmpty(prof.extdata) ? prof.extdata : "openappkey=DEFAULT_AUTH";
@@ -452,12 +773,19 @@ public class LoginService {
         String effNetType = prof != null && notEmpty(prof.netType) ? prof.netType : "HSPA";
         String effNq = prof != null && notEmpty(prof.nq) ? prof.nq : "3G";
         String effPv = prof != null && notEmpty(prof.pv) ? prof.pv : "8.1.0";
+        if (useSessionIdentity()) {
+            effUtdid = human.sessionUtdid();
+            effDeviceId = human.sessionDeviceId();
+            effUmt = human.sessionUmt();
+            effTtid = human.effectiveTtid(ttid);
+            effAppVersion = TaobaoConstants.APP_VERSION;
+        }
 
         String sessionSid = session.mtopSid();
         String sessionUid = session.mtopUid();
         String sessionCookie = session.cookieHeader();
         SignContext ctx = new SignContext(effUtdid, effDeviceId, sessionSid, sessionUid, effTtid,
-                effExtdata, effXFeatures, loginLat, loginLng);
+                effExtdata, effXFeatures, loginLat, loginLng).withUmt(effUmt);
         Map<String, String> sign;
         try {
             sign = signerRouter.sign(api, V, effAppKey, t, data, signBackend,
@@ -465,7 +793,8 @@ public class LoginService {
             // 登录不允许 SignerRouter 的全局 mock 降级：否则会把占位签名发往生产网关。
             String backend = signerRouter.backendName(signBackend);
             if (!("rpc".equals(backend) || "unidbg".equals(backend))
-                    || sign == null || sign.containsKey("_fallback_from") || !notEmpty(sign.get("x-sign"))) {
+                    || sign == null || sign.containsKey("_fallback_from")
+                    || !(notEmpty(sign.get("x-sign")) || notEmpty(sign.get("sign")))) {
                 throw new IllegalStateException("登录签名不可用/已降级；拒绝发送未签名请求");
             }
         } catch (Exception e) {
@@ -479,13 +808,21 @@ public class LoginService {
         if (notEmpty(signedT)) {
             try {
                 t = Long.parseLong(signedT.trim());
-            } catch (NumberFormatException ignore) {
-                // 非数字 t 时保留本地值，避免把明显异常值发给网关
+                if (t <= 0) throw new NumberFormatException();
+            } catch (NumberFormatException e) {
+                r.ret = "SIGN_ERROR::签名后端返回无效时间戳；拒绝更换 t 后发送请求";
+                return r;
             }
         }
+        // 真机 buildParams 会在响应里回传本次实际 umt/sid/uid；优先使用，保证 form/header 与签名同源。
+        String rpcUmt = sign.get("umt");
+        if (notEmpty(rpcUmt)) effUmt = rpcUmt;
+        if (!notEmpty(sessionSid) && notEmpty(sign.get("sid"))) sessionSid = sign.get("sid");
+        if (!notEmpty(sessionUid) && notEmpty(sign.get("uid"))) sessionUid = sign.get("uid");
+        if (notEmpty(effUmt) && !notEmpty(sign.get("x-umt"))) sign.put("x-umt", effUmt);
         // A/B 开关：native 用 SG 产出值；config 用真机快照统一四处 umt
         if ("config".equalsIgnoreCase(xUmtSource) && effUmt != null && !effUmt.isEmpty()) {
-            if (sign.containsKey("x-umt")) sign.put("x-umt", effUmt);
+            sign.put("x-umt", effUmt);
         }
         String xSign = pick(sign, "x-sign", "sign");
         r.signBackend = signerRouter.backendName(signBackend);
@@ -498,33 +835,49 @@ public class LoginService {
         // 不作为独立 form 字段）。缺 deviceId/umt/pv/nq/x-page-* 会让网关按 x-sign
         // 校验时判定为不同请求形态 → ILEGEL_SIGN。
         String formTraceId = traceId();
+        boolean rpcBackend = "rpc".equals(signerRouter.backendName(signBackend));
         Map<String, String> p = new LinkedHashMap<String, String>();
-        p.put("data", data);
-        p.put("deviceId", effDeviceId);
-        p.put("sid", sessionSid);
-        p.put("uid", sessionUid);
-        if (prof != null && notEmpty(prof.xsc)) p.put("x-s-c", prof.xsc);
-        p.put("x-features", effXFeatures);
-        p.put("x-app-conf-v", effAppConfV);
+        if (rpcBackend) {
+            // 真机 buildParams 已经产出与签名同源的完整 form，直接原样使用。
+            for (Map.Entry<String, String> e : sign.entrySet()) {
+                String k = e.getKey();
+                if (k.startsWith("_") || "data".equals(k) || "api".equals(k)
+                        || "v".equals(k) || "appKey".equals(k) || "t".equals(k)) continue;
+                p.put(k, e.getValue());
+            }
+        } else {
+            p.put("jsv", "2.7.2");
+            p.put("type", TaobaoConstants.API_TYPE_JSON);
+            p.put("dataType", TaobaoConstants.API_TYPE_JSON);
+            p.put("x-features", effXFeatures);
+            p.put("x-app-conf-v", effAppConfV);
+            p.put("x-page-url", effPageUrl);
+            p.put("x-page-name", effPageName);
+            p.put("x-c-traceid", formTraceId);
+            p.put("x-falco-id", formTraceId);
+            p.put("f-refer", "mtop");
+            if (prof != null && notEmpty(prof.xsc)) p.put("x-s-c", prof.xsc);
+        }
         p.put("appKey", effAppKey);
-        p.put("api", api);
-        p.put("umt", effUmt == null ? "" : effUmt);
-        p.put("f-refer", "mtop");
-        p.put("utdid", effUtdid);
-        p.put("netType", effNetType);
-        p.put("x-app-ver", effAppVersion);
-        p.put("extdata", effExtdata);
-        p.put("x-c-traceid", formTraceId);
-        p.put("ttid", effTtid);
         p.put("t", String.valueOf(t));
+        p.put("sign", xSign);
+        p.put("api", api);
         p.put("v", V);
-        p.put("x-falco-id", formTraceId);
-        p.put("x-page-url", effPageUrl);
-        p.put("x-page-name", effPageName);
+        p.put("ttid", rpcBackend && notEmpty(sign.get("ttid")) ? sign.get("ttid") : effTtid);
+        p.put("data", data);
+        p.put("utdid", rpcBackend && notEmpty(sign.get("utdid")) ? sign.get("utdid") : effUtdid);
+        p.put("deviceId", rpcBackend && notEmpty(sign.get("deviceId")) ? sign.get("deviceId") : effDeviceId);
+        p.put("sid", rpcBackend && notEmpty(sign.get("sid")) ? sign.get("sid") : sessionSid);
+        p.put("uid", rpcBackend && notEmpty(sign.get("uid")) ? sign.get("uid") : sessionUid);
+        p.put("umt", rpcBackend && notEmpty(sign.get("umt")) ? sign.get("umt")
+                : effUmt == null ? "" : effUmt);
+        p.put("x-app-ver", rpcBackend && notEmpty(sign.get("x-app-ver"))
+                ? sign.get("x-app-ver") : effAppVersion);
+
+        p.put("extdata", effExtdata);
+        p.put("netType", effNetType);
         p.put("nq", effNq);
         p.put("pv", effPv);
-        p.put("sign", xSign);
-        // x-gst / x-mini-wua / x-sgext 是 buildParams 返回的 form 字段，与 x-sign 同源。
         String formMiniWua = sign.get("x-mini-wua");
         if (notEmpty(formMiniWua)) p.put("x-mini-wua", formMiniWua);
         String formSgext = sign.get("x-sgext");
@@ -535,7 +888,8 @@ public class LoginService {
         // header：协议门槛 m-* + app 四头 + 设备指纹，同样对齐搜索请求的已验证形态
         String traceId = formTraceId;
         Map<String, String> h = new LinkedHashMap<String, String>();
-        h.put("User-Agent", userAgent());
+        h.put("User-Agent", rpcBackend && notEmpty(sign.get("user-agent"))
+                ? sign.get("user-agent") : userAgent());
         h.put("Accept", "application/json");
         h.put("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
         // 网关协议门槛要求 m-pv/m-appkey/m-sign/m-t 四个头，缺一即 PROTOVER/PROTOPARAM_MISSED。
@@ -544,17 +898,17 @@ public class LoginService {
         h.put("m-sign", xSign);
         h.put("m-t", String.valueOf(t));
         h.put("x-t", String.valueOf(t));
-        h.put("x-app-ver", effAppVersion);
+        h.put("x-app-ver", p.get("x-app-ver"));
         h.put("x-features", effXFeatures);
         h.put("x-app-conf-v", effAppConfV);
         h.put("x-c-traceid", traceId);
         h.put("x-falco-id", traceId);
         h.put("x-page-url", effPageUrl);
         h.put("x-page-name", effPageName);
-        h.put("x-ttid", effTtid);
-        h.put("x-utdid", effUtdid);
-        h.put("x-devid", effDeviceId);
-        h.put("umt", effUmt == null ? "" : effUmt);
+        h.put("x-ttid", p.get("ttid"));
+        h.put("x-utdid", p.get("utdid"));
+        h.put("x-devid", p.get("deviceId"));
+        h.put("umt", p.get("umt"));
         // MTOPWrapper.post(): additionalHeaders.put("login_sdk_version",
         // AppInfo.getSdkVersion().replace("android_", ""))
         String effSdkVersion = prof != null && notEmpty(prof.sdkVersion) ? prof.sdkVersion : sdkVersion;
@@ -562,12 +916,12 @@ public class LoginService {
         h.put("f-refer", "mtop");
         h.put("netType", effNetType);
         h.put("nq", effNq);
+        // 真机 sign_by_mtop 返回的是 form 语义 `sign`，网络层再映射为 x-sign 头。
+        if (notEmpty(xSign)) h.put("x-sign", xSign);
         for (Map.Entry<String, String> e : sign.entrySet()) {
             if (e.getKey().startsWith("x-")) h.put(e.getKey(), e.getValue());
         }
-        // header 的 x-gst 用真机快照（独立命令，不参与 70102 哈希）；
-        // x-mini-wua / x-sgext 保持 sign map 原值，与 x-sign 和 form 同源。
-        if (prof != null && notEmpty(prof.xgst)) h.put("x-gst", prof.xgst);
+        // 动态安全字段只使用当次签名结果；历史 profile 不覆盖 header，避免与 form 不一致。
         // unidbg 全零 x-umt 用配置真机值兜底（真实客户端不会是全零）
         if (h.containsKey("x-umt") && h.get("x-umt").matches("0+") && effUmt != null && !effUmt.isEmpty()) {
             h.put("x-umt", effUmt);
@@ -613,15 +967,7 @@ public class LoginService {
 
             // App 的 LoginDataHelper.onLoginSuccess 会解析 returnValue.data，随后
             // registerSessionInfo(sid, ..., uid, ...)。短信登录不一定依赖 HTTP Set-Cookie。
-            if (isLogin && r.success) {
-                List<String> cookies = new ArrayList<String>(r.sessionCookies);
-                cookies.addAll(r.setCookies);
-                r.loggedIn = session.acceptLogin(phone, r.mtopSid, r.mtopUid, r.subSid,
-                        r.displayNick, r.mobile, r.site, r.autoLoginToken, r.ssoToken,
-                        r.deviceTokenKey, r.deviceTokenSalt, cookies);
-                r.cookieKeys = session.cookieKeys();
-                if (r.loggedIn && API_LOGIN.equals(api)) requestLoginTokens();
-            }
+            if (isLogin && r.success) finishLogin(r, phone);
         } catch (Exception e) {
             r.success = false;
             r.ret = "NETWORK_ERROR::" + e.getMessage();
@@ -632,6 +978,48 @@ public class LoginService {
         log.info("[LOGIN] api={} backend={} http={} ret={} cookies={}",
                 api, r.signBackend, r.http, r.ret, r.setCookies.size());
         return r;
+    }
+
+    /** 走真机 App 自己的 Mtop 原生栈，签名/请求形态/会话均由 App 负责。 */
+    private LoginResult callNative(String api, String data, boolean isLogin, String phone) {
+        LoginResult r = new LoginResult();
+        r.api = api;
+        r.signBackend = "native";
+        try {
+            JSONObject jo = nativeClient.rawCall(api, V, data, "POST");
+            String error = jo.getString("error");
+            String ret = firstNonEmpty(jo.getString("ret"), jo.getString("retCode"));
+            if (notEmpty(error)) ret = "APP_BRIDGE_ERROR::" + error;
+            JSONObject root = new JSONObject(true);
+            com.alibaba.fastjson.JSONArray rets = new com.alibaba.fastjson.JSONArray();
+            rets.add(ret == null ? "" : ret);
+            root.put("ret", rets);
+            String dataStr = jo.getString("data");
+            JSONObject d = null;
+            if (notEmpty(dataStr)) {
+                try { d = JSON.parseObject(dataStr); } catch (Exception ignored) { }
+            }
+            root.put("data", d == null ? new JSONObject(true) : d);
+            r.http = 200;
+            parseResponse(r, root.toJSONString(), isLogin, false);
+            r.success = r.success && notEmpty(error) == false;
+            if (isLogin && r.success) finishLogin(r, phone);
+        } catch (Exception e) {
+            r.success = false;
+            r.ret = "APP_BRIDGE_ERROR::" + e.getMessage();
+        }
+        log.info("[LOGIN-NATIVE] api={} ret={}", api, r.ret);
+        return r;
+    }
+
+    private void finishLogin(LoginResult r, String phone) {
+        List<String> cookies = new ArrayList<String>(r.sessionCookies);
+        cookies.addAll(r.setCookies);
+        r.loggedIn = session.acceptLogin(phone, r.mtopSid, r.mtopUid, r.subSid,
+                r.displayNick, r.mobile, r.site, r.autoLoginToken, r.ssoToken,
+                r.deviceTokenKey, r.deviceTokenSalt, cookies);
+        r.cookieKeys = session.cookieKeys();
+        if (r.loggedIn) requestLoginTokens();
     }
 
     private static String pick(Map<String, String> m, String... keys) {
@@ -654,6 +1042,7 @@ public class LoginService {
         r.mtopSid = null;
         r.mtopUid = null;
         r.loginPostUrl = null;
+        r.h5Url = null;
         r.transparent = null;
         r.needLogout = null;
         r.preCheckVerify = null;
@@ -672,6 +1061,7 @@ public class LoginService {
         JSONObject value = data.getJSONObject("returnValue");
         if (value != null) {
             r.loginPostUrl = value.getString("loginPostUrl");
+            r.h5Url = value.getString("h5Url");
             r.transparent = value.getString("transparent");
             r.needLogout = value.getString("needLogout");
             JSONObject validators = value.getJSONObject("loginValidators");
@@ -809,8 +1199,19 @@ public class LoginService {
         public String deviceTokenKey;
         public String deviceTokenSalt;
         public String loginPostUrl;
+        public String h5Url;
         public String transparent;
         public String needLogout;
+        /** 二维码流程状态：WAITING/SCANNED/SUCCESS/H5/FAILURE/EXPIRED。 */
+        public String qrState;
+        public String qrToken;
+        public String qrCodeUrl;
+        public String qrCodeImgUrl;
+        public int qrPollMs;
+        /** 人脸 preScan 结果，rpToken 需由官方 SDK 消费。 */
+        public String faceToken;
+        public String rpToken;
+        public String scene;
         public String preCheckVerify;
         public String verify;
         public final List<String> sessionCookies = new ArrayList<String>();

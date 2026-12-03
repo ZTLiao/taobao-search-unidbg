@@ -44,6 +44,16 @@ public class LoginSession {
     private String smsPhone;
     private long smsSentAt;
 
+    /** 二维码挑战只保存在服务端，浏览器轮询时不需要回传 token。 */
+    private volatile String qrToken;
+    private volatile String qrCodeUrl;
+    private volatile String qrCodeImgUrl;
+    private volatile String qrState;
+    private volatile String qrH5Url;
+    private volatile int qrPollMs;
+    private volatile long qrStartedAt;
+    private static final long QR_TTL_MS = 15 * 60 * 1000L;
+
     /** Cookie 名称提示；是否存在本地登录凭据由 isLoggedIn 单独判定。 */
     private static final String[] AUTH_KEYS = {"cookie2", "unb", "_nk_", "sgcookie", "sid", "uid"};
 
@@ -168,6 +178,49 @@ public class LoginSession {
             return smsSid;
         }
     }
+
+    /** 保存新二维码挑战；覆盖上一个未完成挑战。 */
+    public void startQr(String token, String codeUrl, String imgUrl, int pollMs) {
+        synchronized (lock) {
+            qrToken = token == null ? "" : token;
+            qrCodeUrl = codeUrl == null ? "" : codeUrl;
+            qrCodeImgUrl = imgUrl == null ? "" : imgUrl;
+            qrState = "WAITING";
+            qrH5Url = "";
+            qrPollMs = pollMs <= 0 ? 2000 : pollMs;
+            qrStartedAt = System.currentTimeMillis();
+        }
+    }
+
+    public void markQr(String state, String h5Url) {
+        synchronized (lock) {
+            qrState = state == null ? "FAILURE" : state;
+            qrH5Url = h5Url == null ? "" : h5Url;
+        }
+    }
+
+    public void clearQr() {
+        synchronized (lock) { clearQrLocked(); }
+    }
+
+    private void clearQrLocked() {
+        qrToken = null; qrCodeUrl = null; qrCodeImgUrl = null;
+        qrState = null; qrH5Url = null; qrPollMs = 0; qrStartedAt = 0;
+    }
+
+    public boolean qrActive() {
+        synchronized (lock) {
+            return qrToken != null && !qrToken.isEmpty()
+                    && System.currentTimeMillis() - qrStartedAt <= QR_TTL_MS;
+        }
+    }
+
+    public String qrToken() { return qrToken == null ? "" : qrToken; }
+    public String qrCodeUrl() { return qrCodeUrl == null ? "" : qrCodeUrl; }
+    public String qrCodeImgUrl() { return qrCodeImgUrl == null ? "" : qrCodeImgUrl; }
+    public String qrState() { return qrState == null ? "" : qrState; }
+    public String qrH5Url() { return qrH5Url == null ? "" : qrH5Url; }
+    public int qrPollMs() { return qrPollMs <= 0 ? 2000 : qrPollMs; }
 
     public void setPhone(String phone) { this.phone = phone; }
     public String phone() { return phone; }
@@ -309,7 +362,7 @@ public class LoginSession {
             subSid = null; displayNick = null; mobile = null; site = null;
             autoLoginToken = null; ssoToken = null; deviceTokenKey = null;
             deviceTokenSalt = null; accessToken = null; refreshToken = null;
-            clearSmsChallenge(); loggedInAt = 0; saveLocked();
+            clearSmsChallenge(); clearQrLocked(); loggedInAt = 0; saveLocked();
         }
     }
 
