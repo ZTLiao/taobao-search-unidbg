@@ -271,7 +271,7 @@ public class SecurityGuardEngine {
                 new StringObject(vm, "pageId=&pageName=com.taobao.tao.welcome.Welcome"), // 5 extendParas
                 null,                                  // 6 authCode
                 null,                                  // 7 signKey
-                null,                                  // 8 miniWua（真机为 null；传 "" 会让 sgext 少 20 字符）
+                realMiniWua() == null ? null : new StringObject(vm, realMiniWua()), // 8 miniWua
                 new StringObject(vm, requestId),       // 9 requestId
                 DvmInteger.valueOf(vm, 0),             // 10 bizId
                 DvmInteger.valueOf(vm, 0)));           // 11 flag
@@ -528,6 +528,26 @@ public class SecurityGuardEngine {
     }
 
     private static String nz(String s) { return s == null ? "" : s; }
+
+    private volatile String realMiniCache;
+    private volatile long realMiniReadAt;
+
+    /** 可选的上一轮真机 x-mini-wua 快照，作为 70102 arg8 注入。 */
+    private String realMiniWua() {
+        long now = System.currentTimeMillis();
+        if (realMiniCache != null && now - realMiniReadAt < 60000) return realMiniCache;
+        realMiniReadAt = now;
+        try {
+            java.io.File f = new java.io.File(
+                    System.getProperty("sg.miniwua.file", "target/real-miniwua.txt"));
+            if (f.isFile() && f.length() > 20 && f.length() < 4096) {
+                String s = new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                        java.nio.charset.StandardCharsets.US_ASCII).trim();
+                if (s.length() > 20) { realMiniCache = s; return s; }
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
 
     private static String md5(String s) {
         try {

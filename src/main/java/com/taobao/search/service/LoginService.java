@@ -87,6 +87,15 @@ public class LoginService {
     @Value("${login.transport:http}")
     private String loginTransport;
 
+    @Value("${login.login-utdid:}")
+    private String loginUtdid;
+    @Value("${login.login-device-id:}")
+    private String loginDeviceId;
+    @Value("${login.login-umid:}")
+    private String loginUmid;
+    @Value("${login.apd-id:}")
+    private String apdId;
+
     @Value("${login.app-key:21646297}")
     private String appKey;
 
@@ -285,6 +294,12 @@ public class LoginService {
             d.appVersion = p != null && notEmpty(p.appVersion) ? p.appVersion : TaobaoConstants.APP_VERSION;
             d.osVersion = p != null && notEmpty(p.osVersion) ? p.osVersion : "14";
         }
+        // 登录 SDK 自有身份与 Mtop 头身份分离（真机实测两者不同）：
+        // Mtop 头继续用 profile 的 axIqo/cBD，loginInfo/riskControlInfo 用这里的 SDK 身份。
+        if (notEmpty(loginUtdid)) d.utdid = loginUtdid;
+        if (notEmpty(loginDeviceId)) d.deviceId = loginDeviceId;
+        if (notEmpty(loginUmid)) d.umidToken = loginUmid;
+        if (notEmpty(apdId)) d.apdId = apdId;
         if (notEmpty(session.mtopUid())) d.hid = session.mtopUid();
         return d;
     }
@@ -962,19 +977,21 @@ public class LoginService {
         String signWua = sign.get("wua");
         if (!notEmpty(signWua) && profNow != null && notEmpty(profNow.wua)) signWua = profNow.wua;
         if (!notEmpty(signWua)) signWua = lastWua.get();
-        if (allSec && notEmpty(signWua)) h.put("wua", signWua);
+        if (allSec && notEmpty(signWua)) { /* wua 只保留 form */ }
         String signGst = sign.get("x-gst");
         if (!notEmpty(signGst) && profNow != null && notEmpty(profNow.xgst)) signGst = profNow.xgst;
         if (!notEmpty(signGst)) signGst = signWua;
-        if (allSec && notEmpty(signGst)) h.put("x-gst", signGst);
+        if (allSec && notEmpty(signGst)) { /* x-gst 只保留 form */ }
         for (Map.Entry<String, String> e : sign.entrySet()) {
             String k = e.getKey();
             boolean async = k.startsWith("x-gst") || k.startsWith("x-sgext") || k.startsWith("x-mini-wua");
             if (!k.startsWith("x-") || (!allSec && async)) continue;
-            // 真机登录链路实证：x-mini-wua 只作为 form 字段；再发同名 header 会被
-            // 网关按另一份值校验并判 ILEGAL_SIGN（对 rpc/unidbg 后端都成立）。
-            if ("x-mini-wua".equals(k) && p.containsKey("x-mini-wua")) continue;
+            if ("x-gst".equals(k)) continue;
             String v = e.getValue();
+            // 真机网络层对这两个指纹头做一次 URL 编码后再发；form 仍保留原文。
+            if ("x-sgext".equals(k) || "x-mini-wua".equals(k)) {
+                try { v = java.net.URLEncoder.encode(v, "UTF-8"); } catch (Exception ignored) { }
+            }
             if (!notEmpty(v) && profNow != null) {
                 if ("x-sgext".equals(k)) v = profNow.sgext;
                 if ("x-mini-wua".equals(k)) v = profNow.miniWua;

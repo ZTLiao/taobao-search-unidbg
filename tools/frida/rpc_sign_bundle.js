@@ -14347,6 +14347,10 @@ function installBuildParamsHook() {
           C.paramBuilder = this;
           var p = mapToObject(out);
           C.lastBuildParamsOut = p;   // 完整返回 Map（诊断四头来源）
+          if (p['api']) {
+            if (!C.buildByApi) C.buildByApi = {};
+            C.buildByApi[p['api']] = p;
+          }
           ['umt', 'appKey', 'ttid', 'utdid', 'deviceId', 'sid', 'x-app-ver'].forEach(function (k) {
             if (p[k]) C.device[k] = p[k];
           });
@@ -14447,11 +14451,57 @@ function installNetworkHeaderHook() {
     };
     C.hookStatus.push('headerCaptureHook: ok');
   } catch (e) { C.hookStatus.push('headerCaptureHook: ' + e); }
-  // ANetwork: RequestImpl.getUrlString() + getHeaders()
+  // ANetwork AIDL: ParcelableRequest 的 public 字段承载最终 url/headers/params
+  try {
+    var PF = factoryFor('anetwork.channel.aidl.ParcelableRequest');
+    if (PF) {
+      var PR = PF.use('anetwork.channel.aidl.ParcelableRequest');
+      PR.$init.overloads.forEach(function (ov) {
+        ov.implementation = function () {
+          var ret = ov.apply(this, arguments);
+          try {
+            var url = String(this.url.value || '');
+            if (url.indexOf('mtop') < 0 && url.indexOf('/gw/') < 0) return ret;
+            var heads = {}, params = {};
+            var hm = this.headers.value;
+            if (hm) { var it = hm.entrySet().iterator(); while (it.hasNext()) { var en = it.next(); heads[String(en.getKey())] = String(en.getValue()); } }
+            var pm = this.params.value;
+            if (pm) { var it2 = pm.entrySet().iterator(); while (it2.hasNext()) { var en2 = it2.next(); params[String(en2.getKey())] = String(en2.getValue()); } }
+            if (!C.parcelDump) C.parcelDump = [];
+            if (C.parcelDump.length < 10) C.parcelDump.push({url: url, headers: heads, params: params});
+          } catch (e) { if (!C.parcelErr) C.parcelErr = []; C.parcelErr.push(String(e)); }
+          return ret;
+        };
+      });
+      C.hookStatus.push('parcelRequestHook: ok');
+    }
+  } catch (e) { C.hookStatus.push('parcelRequestHook: ' + e); }
+
   try {
     var AF = factoryFor('anetwork.channel.entity.RequestImpl');
     if (AF) {
       var RI = AF.use('anetwork.channel.entity.RequestImpl');
+      RI.addHeader.overloads.forEach(function (ov) {
+        ov.implementation = function (k, v) {
+          try {
+            if (!C.anetDump) C.anetDump = [];
+            if (C.anetDump.length < 200) C.anetDump.push({ url: String(this.getUrlString()), k: String(k), v: String(v) });
+          } catch (e) {}
+          return ov.call(this, k, v);
+        };
+      });
+      RI.setHeaders.overloads.forEach(function (ov) {
+        ov.implementation = function (list) {
+          try {
+            if (!C.anetDump) C.anetDump = [];
+            for (var j = 0; j < list.size(); j++) {
+              var hd = list.get(j);
+              if (C.anetDump.length < 200) C.anetDump.push({ url: String(this.getUrlString()), k: String(hd.getName()), v: String(hd.getValue()) });
+            }
+          } catch (e) {}
+          return ov.call(this, list);
+        };
+      });
       RI.getHeaders.overloads.forEach(function (ov) {
         ov.implementation = function () {
           var list = ov.call(this);
@@ -14784,6 +14834,18 @@ rpc.exports = {
   },
   anetDump: function () {
     return JSON.stringify(C.anetDump || []);
+  },
+  fieldsOf: function (name) {
+    try {
+      var C = Java.use(String(name));
+      var fs = C.class.getDeclaredFields();
+      var out = [];
+      for (var i = 0; i < fs.length; i++) out.push(String(fs[i]));
+      return JSON.stringify(out);
+    } catch (e) { return JSON.stringify({ error: String(e) }); }
+  },
+  parcelDump: function () {
+    return JSON.stringify({ dump: C.parcelDump || [], err: C.parcelErr || [] });
   },
   sgState: function () {
     var out = {root: '/data/user/0/com.taobao.taobao/app_SGLib', files: [], error: null};
@@ -15152,6 +15214,11 @@ rpc.exports = {
   },
 
   /** 诊断：最近一次 buildParams 返回的完整 Map */
+  buildParamsOf: function (arg) {
+    var api = String(arg || '');
+    try { var o = JSON.parse(api); api = String(o.api || api); } catch (e) {}
+    return JSON.stringify((C.buildByApi || {})[api] || { error: 'no form for ' + api });
+  },
   buildParamsOut: function () {
     return JSON.stringify(C.lastBuildParamsOut || { error: '尚未捕获 buildParams 返回' });
   },
