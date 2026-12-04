@@ -94,7 +94,10 @@ public class RpcMtopSigner implements MtopSigner {
             c.put("xFeatures", ctx.getXFeatures());
             c.put("umt", ctx.getUmt());
             body.put("ctx", c);
-            body.put("forceIdentity", !syncDevice);
+            // 始终用同一份 INPUT 走原生 70102 重签，避免 getSecurityFactors/WUA 路径与
+            // 登录网关期望的 useWua=false 不一致（2026-12-04 对照实证）。
+            body.put("forceIdentity", true);
+            body.put("requestId", "r_" + (System.currentTimeMillis() % 100000));
             body.put("input", ctx.buildInput(appKey, md5(data), t, api, version));
         }
         if (syncDevice && !deviceSynced) syncRemoteDevice();

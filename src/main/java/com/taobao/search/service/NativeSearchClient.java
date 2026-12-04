@@ -64,6 +64,34 @@ public class NativeSearchClient {
         return nativeSearchUrl != null && !nativeSearchUrl.trim().isEmpty();
     }
 
+    private volatile boolean available;
+    private volatile long availableAt;
+
+    /** bridge 是否在线（1 秒探测，缓存 5 秒），供 auto 模式选择 native/纯服务端。 */
+    public boolean isAvailable() {
+        if (!isConfigured()) return false;
+        long now = System.currentTimeMillis();
+        if (now - availableAt < 5000) return available;
+        String base = nativeSearchUrl;
+        int cut = base.indexOf("/api/search/");
+        if (cut > 0) base = base.substring(0, cut);
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(base + "/health").openConnection();
+            conn.setConnectTimeout(800);
+            conn.setReadTimeout(1200);
+            String raw = readAll(conn.getInputStream());
+            JSONObject jo = JSON.parseObject(raw);
+            available = jo != null && jo.getBooleanValue("ok");
+        } catch (Exception e) {
+            available = false;
+        } finally {
+            if (conn != null) conn.disconnect();
+            availableAt = now;
+        }
+        return available;
+    }
+
     /**
      * 用 App 原生栈发搜索请求。
      *

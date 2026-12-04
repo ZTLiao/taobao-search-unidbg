@@ -1,5 +1,8 @@
 # 模拟设备配置（统一管理）
 
+> 记录日期：2026-12-03　|　状态：现行配置
+> 一句话结论：设备身份集中在 `config/simulated-device.json` / `.properties`，由生成器同源产出，可安全轮换。
+
 模拟设备身份集中放在两个由生成器同源产出的文件里，不再散落在
 `application.properties` 或 Java 默认值中：
 
@@ -66,5 +69,10 @@ sign.rpc.sync-device=true
 
 - `login.wua-source=live` 时 WUA 由真机 SG 现场生成；`snapshot` 需要画像自带
   `wua/wuaT`，新生成的画像默认没有 WUA。
+- 若要在**无桥接**下跑登录，可将真机一次 70102 产出的 `x-gst` 写入画像 `xgst`、
+  `wua`/`wuaT` 写入同一次 WUA，并设置 `login.wua-source=snapshot`；服务端会优先使用画像快照。
+- SG 的 10103 初始化还依赖 `app_SGLib` 状态目录。真机启动后可用
+  `python tools/sync_sg_state.py` 把状态同步进 `target/rootfs/default`（默认跳过锁文件），
+  补齐 unidbg 侧的 IO 条件。
 - 换设备会改变签名身份，旧登录会话 Cookie 仍可用，但部分风控分数会重新计算。
 - 画像文件不含 Cookie、短信验证码或密钥。

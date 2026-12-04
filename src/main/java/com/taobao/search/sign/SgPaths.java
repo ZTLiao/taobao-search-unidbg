@@ -70,8 +70,13 @@ public final class SgPaths {
         return workspaceResourceOrFallback(CP_APK, RES + "/com.taobao.taobao.apk");
     }
 
-    /** SG so 绝对路径 */
-    public static String soPath() { return abs(CP_SO, SO); }
+    /** SG so 绝对路径（可用 -Dunidbg.so-path 覆盖以匹配 APK 内置版本） */
+    public static String soPath() {
+        String override = firstNonBlank(System.getProperty("unidbg.soPath"),
+                System.getProperty("unidbg.so-path"));
+        if (override != null && new File(override).exists()) return new File(override).getAbsolutePath();
+        return abs(CP_SO, SO);
+    }
 
     /** libsgmain.so 插件 zip 绝对路径 */
     public static String mainZipPath() { return abs(CP_MAIN_ZIP, MAIN_ZIP); }

@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: taobao-search-config
+  namespace: taobao-search
+data:
+  # ===== Spring Boot 启动参数（等价于 java -jar ... --key=value）=====
+  # 默认 app 模式：acs app 网关 + 本地 unidbg 私有签名（随包 APK/SO，无需外部桥接）。
+  # 注意：login.transport 必须是 http；native 依赖 frida bridge 的 /api/search/native。
+  # 切换模式见 deploy/README.md「运行模式与启动参数」，改这里后 rollout restart。
+  APP_ARGS: >-
+    --server.port=9090
+    --mtop.protocol=app
+    --mtop.gateway=https://acs.m.taobao.com/gw/
+    --mtop.app-key=21646297
+    --mtop.ttid=231200@taobao_android_10.69.10
+    --search.sign-backend=unidbg
+    --search.sign-fallback=true
+    --login.sign-backend=unidbg
+    --login.transport=http
+    --image.provider=mtop
+    --image.sign-backend=unidbg
+    --unidbg.enabled=true
+    --image.allowed-dir=/tmp/tb_img
+    --login.persist=true
+    --login.state-file=/app/target/login-session.json
+
+  # ===== 非敏感配置覆盖（挂载到 /etc/taobao-search/application.yaml）=====
+  application.yaml: |
+    server:
+      port: 9090
+      address: 0.0.0.0
+    image:
+      allowed-dir: /tmp/tb_img
+    login:
+      persist: true
+      state-file: /app/target/login-session.json

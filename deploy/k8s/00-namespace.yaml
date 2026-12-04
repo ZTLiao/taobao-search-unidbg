@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: taobao-search
+  labels:
+    app.kubernetes.io/name: taobao-search-unidbg
+    app.kubernetes.io/part-of: taobao-search

@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -98,6 +99,7 @@ public class SecurityGuardEngine {
         AndroidEmulatorBuilder builder = AndroidEmulatorBuilder.for64Bit();
         builder.setProcessName(pkg);
         emulator = builder.build();
+        TaobaoJni.setEmulator(emulator);
 
         // IO 映射：SO 回读自身 / 插件 zip / APK / 图腾；SGLib 插件 so 给空占位
         emulator.getSyscallHandler().addIOResolver(new IOResolver<AndroidFileIO>() {
@@ -109,6 +111,12 @@ public class SecurityGuardEngine {
                 File f = mapFile(path, soPath, apkPath, mainZipPath, totemPath);
                 if (f != null && f.exists()) {
                     return FileResult.success(new SimpleFileIO(oflags, f, path));
+                }
+                if (path.equals("/system/build.prop")) {
+                    File bp = new File("target/fake-build.prop");
+                    if (bp.isFile()) {
+                        return FileResult.success(new SimpleFileIO(oflags, bp, path));
+                    }
                 }
                 // 真机 SG token 缓存 rootfs：让 SG native 读到真实 umid/token 数据，
                 // 从源头产出合法 x-sign + x-umt（默认关闭，用 -Dsg.rootfs=true 开启）
@@ -255,16 +263,18 @@ public class SecurityGuardEngine {
         String payload = ctx.buildInput(appKey, dataMd5, t, api, version);
         log.info("70102 payload(前120字符)={}", payload.length() > 120 ? payload.substring(0, 120) : payload);
         DvmObject<?> ret = doCommand(70102, new ArrayObject(
-                new StringObject(vm, appKey),          // 0 appKey
-                new StringObject(vm, payload),         // 1 payload（完整 INPUT）
-                DvmBoolean.valueOf(vm, false),         // 2 flag
-                DvmInteger.valueOf(vm, 0),             // 3
+                new StringObject(vm, appKey),          // 0 appkey
+                new StringObject(vm, payload),         // 1 data(INPUT)
+                DvmBoolean.valueOf(vm, false),         // 2 useWua（unidbg 下 false 产出的 x-sign 才被登录网关接受）
+                DvmInteger.valueOf(vm, 0),             // 3 env
                 new StringObject(vm, api),             // 4 api
-                new StringObject(vm, "pageId=&pageName=com.taobao.tao.welcome.Welcome"), // 5 page
-                null, null, null,                      // 6,7,8 payload/header/query
-                new StringObject(vm, requestId),       // 9 request_id
-                DvmInteger.valueOf(vm, 0),             // 10
-                DvmInteger.valueOf(vm, 0)));           // 11
+                new StringObject(vm, "pageId=&pageName=com.taobao.tao.welcome.Welcome"), // 5 extendParas
+                null,                                  // 6 authCode
+                null,                                  // 7 signKey
+                null,                                  // 8 miniWua（真机为 null；传 "" 会让 sgext 少 20 字符）
+                new StringObject(vm, requestId),       // 9 requestId
+                DvmInteger.valueOf(vm, 0),             // 10 bizId
+                DvmInteger.valueOf(vm, 0)));           // 11 flag
         Map<String, String> headers = new LinkedHashMap<>();
         if (ret != null && ret.getValue() instanceof Map) {
             Map<?, ?> m = (Map<?, ?>) ret.getValue();
@@ -360,6 +370,106 @@ public class SecurityGuardEngine {
     /** AMDC 签名（反编译 C0136/C0146：ISecureSignatureComp.signRequest requestType=3 -> doCommand 10401）。
      *  实测 unidbg：参数经 HashMap.keySet()/toArray() 完整传入后，native 抛 SecException(608)
      *  —— 签名密钥材料属 native 运行时态，unidbg 无真机会话态时不可用。返回 null 表示不可用。 */
+    /** 诊断：按原生命令号直调并返回 Map（不经过业务封装）。 */
+    public synchronized Map<String, String> rawCommand(int cmd, Object... args) {
+        ensureInitialized();
+        DvmObject<?>[] list = new DvmObject<?>[args.length];
+        for (int i = 0; i < args.length; i++) {
+            Object a = args[i];
+            if (a == null) list[i] = null;
+            else if (a instanceof Boolean) list[i] = DvmBoolean.valueOf(vm, (Boolean) a);
+            else if (a instanceof Integer) list[i] = DvmInteger.valueOf(vm, (Integer) a);
+            else list[i] = new StringObject(vm, String.valueOf(a));
+        }
+        DvmObject<?> ret = doCommand(cmd, new ArrayObject(list));
+        Map<String, String> out = new LinkedHashMap<>();
+        if (ret != null && ret.getValue() instanceof Map) {
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) ret.getValue()).entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) {
+                    out.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+                }
+            }
+        } else if (ret != null && ret.getValue() != null) {
+            out.put("_value", String.valueOf(ret.getValue()));
+        }
+        return out;
+    }
+
+    /** 诊断：直接走 SG 中间层 Java 组件 getSecurityFactors，验证 x-gst 产出。 */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public synchronized Map<String, String> unifiedFactors(String input, String appKey, String api) {
+        ensureInitialized();
+        try {
+            DvmClass managerClass = vm.findClass(
+                    "com/alibaba/wireless/security/open/SecurityGuardManager");
+            log.info("unifiedFactors findClass={}", managerClass);
+            if (managerClass == null) {
+                managerClass = vm.resolveClass(
+                        "com/alibaba/wireless/security/open/SecurityGuardManager");
+            }
+            DvmObject<?> context = vm.resolveClass("android/content/Context").newObject(null);
+            DvmObject<?> manager = managerClass.callStaticJniMethodObject(emulator,
+                    "getInstance(Landroid/content/Context;)Lcom/alibaba/wireless/security/open/SecurityGuardManager;",
+                    context);
+            if (manager == null) return new LinkedHashMap<>();
+            DvmClass unified = vm.resolveClass(
+                    "com/alibaba/wireless/security/open/middletier/IUnifiedSecurityComponent");
+            DvmObject<?> comp = manager.callJniMethodObject(emulator,
+                    "getInterface(Ljava/lang/Class;)Ljava/lang/Object;", unified);
+            if (comp == null) return new LinkedHashMap<>();
+
+            HashMap<String, Object> page = new HashMap<>();
+            page.put("pageId", "");
+            page.put("pageName", "com.taobao.tao.welcome.Welcome");
+            HashMap<String, Object> factors = new HashMap<>();
+            factors.put("appkey", appKey);
+            factors.put("data", input);
+            factors.put("useWua", Boolean.FALSE);
+            factors.put("env", 0);
+            factors.put("authCode", "");
+            factors.put("extendParas", page);
+            factors.put("requestId", "r_" + System.currentTimeMillis() / 1000);
+            factors.put("api", api);
+            factors.put("mtopBusiness", "false");
+            DvmObject<?> mapObj = vm.resolveClass("java/util/HashMap").newObject(factors);
+            DvmObject<?> ret = comp.callJniMethodObject(emulator,
+                    "getSecurityFactors(Ljava/util/HashMap;)Ljava/util/HashMap;", mapObj);
+            Map<String, String> out = new LinkedHashMap<>();
+            if (ret != null && ret.getValue() instanceof Map) {
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) ret.getValue()).entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null) {
+                        out.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+                    }
+                }
+            }
+            return out;
+        } catch (Throwable t) {
+            log.warn("unifiedFactors 调用失败: {}", t.toString());
+            return new LinkedHashMap<>();
+        }
+    }
+
+    /** 直接向 SG 注入传感器事件（70603），绕过未被调用的 Java SensorManager 回调。 */
+    public synchronized void feedSensorData(int count) {
+        ensureInitialized();
+        try {
+            DvmClass wrapper = vm.resolveClass(
+                    "com/alibaba/wireless/security/middletierplugin/open/sensor/SensorEventWrapper");
+            DvmObject<?>[] arr = new DvmObject<?>[count];
+            for (int i = 0; i < count; i++) {
+                java.util.HashMap<String, Object> m = new java.util.HashMap<>();
+                m.put("timestamp", System.nanoTime());
+                m.put("accuracy", 3);
+                m.put("sensorType", 1);
+                arr[i] = wrapper.newObject(m);
+            }
+            doCommand(70603, new ArrayObject(
+                    DvmInteger.valueOf(vm, count), new ArrayObject(arr)));
+        } catch (Throwable t) {
+            log.warn("70603 传感器注入失败: {}", t.toString());
+        }
+    }
+
     public synchronized String amdcSign(String input, String appKey, String authCode) {
         ensureInitialized();
         try {
@@ -377,6 +487,19 @@ public class SecurityGuardEngine {
             log.warn("SG AMDC 10401 签名异常: {}", t.getMessage());
             return "";
         }
+    }
+
+    /** 复刻 UserTrackUFWrapper：把上一次四头写入 SG 的 ut-uf-factors（10503 type=8）。 */
+    public synchronized void putUtFactors(String value) {
+        ensureInitialized();
+        DvmObject<?> ret = doCommand(10503, new ArrayObject(
+                DvmInteger.valueOf(vm, 8),
+                new StringObject(vm, "ut-uf-factors"),
+                new com.github.unidbg.linux.android.dvm.array.ByteArray(
+                        vm, nz(value).getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                DvmInteger.valueOf(vm, 0)));
+        log.info("10503 put ut-uf-factors len={} ret={}", value == null ? 0 : value.length(),
+                ret == null ? "null" : ret.getValue());
     }
 
     /** AMDC secData 加密：doCommand(10601, [op=1(enc)/2(dec), alg=16, 1, appKey, data, authCode])。 */

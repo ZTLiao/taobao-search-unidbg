@@ -1,5 +1,8 @@
 # 淘宝首页搜索 / 图片搜索（拍立淘）完整链路分析
 
+> 记录日期：2026-11-23　|　状态：静态分析（结论仍有效）
+> 一句话结论：文本/图片搜索与签名链路已从 smali 还原；生产实现与最新验收以 README 和 `IMAGE_SEARCH_NATIVE.md` 为准。
+
 > 分析对象：`taobao-rebuild` 项目从 `com.taobao.taobao.apk` 逆向出的 smali 源码（13 个 dex，约 9.4 万 smali 文件）。
 > 标注约定：✅ = smali 原文确认；⚠️ = 推断/需真机验证。
 

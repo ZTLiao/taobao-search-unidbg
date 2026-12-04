@@ -12,11 +12,14 @@
 8. UMID / AMDC 设备态模拟与诊断端点
 
 **识图现状（两条链分开）**：
-- **淘宝原生拍立淘**：请求已按 `tb.pft.c → ImageSearchMtopUtil.s/j/h` 重写；登录和图片搜索都走真机 App 原生 Mtop 栈。prelogin、短信发送、二维码生成、扫码登录均已真实成功，登录后图搜返回真实商品（两类图片各 2 页、20 条/页、ID 交集 0）。见 [原生拍立淘迁移](docs/IMAGE_SEARCH_NATIVE.md)。
-- **模拟设备统一配置**：设备身份集中在 `config/simulated-device.json` / `.properties`，默认是一套新生成的三星 SM-S9280（Android 14），不再散落或沿用旧真机参数；运行 `python tools/generate_simulated_device.py --force` 可轮换。见 [模拟设备配置](docs/DEVICE_PROFILE.md)。
+- **淘宝原生拍立淘**：请求已按 `tb.pft.c → ImageSearchMtopUtil.s/j/h` 重写；有桥接时登录和图片搜索走真机原生 Mtop 栈，登录后图搜返回真实商品（两类图片各 2 页、20 条/页、ID 交集 0）。见 [原生拍立淘迁移](docs/IMAGE_SEARCH_NATIVE.md)。
+- **真机桥接是可选的**：`login.transport` / `image.transport` 默认 `auto`，bridge 在线用原生栈，离线自动回落到纯服务端 unidbg。图搜可完全脱离桥接（签名已过真实网关），登录可用浏览器 Cookie 注入；纯服务端短信/扫码仍差 SG 采集完整度（x-sgext/miniWua 显著短于真机）。
+- **模拟设备统一配置**：设备身份集中在 `config/simulated-device.json` / `.properties`，默认是一套新生成的三星 SM-S9280（Android 14）；`python tools/generate_simulated_device.py --force` 可轮换。见 [模拟设备配置](docs/DEVICE_PROFILE.md)。
 - **本地图库兜底**：`.\tools\start_visual_search.ps1` 可独立运行，返回 181 张淘宝快照图的近似候选，不依赖登录，但不是全站实时结果。见 [本地识图使用说明](docs/LOCAL_VISUAL_SEARCH.md)。
 
 ## 文档索引
+
+全部 18 篇文档的分类、状态术语与写作约定见 [`docs/README.md`](docs/README.md)。
 
 | 文档 | 主题 | 性质 |
 |---|---|---|
@@ -30,9 +33,12 @@
 | [`docs/LOGIN_SERVER_PORT.md`](docs/LOGIN_SERVER_PORT.md) | **App 登录迁移服务端的分层方案、代码修正与真机原生栈验收** | 执行记录 |
 | [`docs/LOGIN_OBSERVATION.md`](docs/LOGIN_OBSERVATION.md) | 本人真机登录只读观察记录 | 观察记录 |
 | [`docs/DEVICE_PROFILE.md`](docs/DEVICE_PROFILE.md) | **模拟设备身份统一配置、生成与优先级** | 实现 + 配置说明 |
+| [`docs/XSGEXT_ANALYSIS.md`](docs/XSGEXT_ANALYSIS.md) | **x-sgext 二进制格式、来源分析与追踪计划** | 二进制分析 + 追踪方案 |
+| [`tools/decode_sgext.py`](tools/decode_sgext.py) | **x-sgext 离线解析工具** | 诊断脚本 |
 | [`docs/IMAGE_BUSINESS_PROBE.md`](docs/IMAGE_BUSINESS_PROBE.md) | App 图片业务链验证（尚未完成真实商品验收） | 实测记录 |
 | [`docs/IMAGE_SEARCH_ROUTES.md`](docs/IMAGE_SEARCH_ROUTES.md) | PC 网页搜图实测、第三方接口与相似款路线取舍（2026-12-03） | 调研 + 实测 |
 | [`docs/IMAGE_SEARCH_WEB_RESEARCH.md`](docs/IMAGE_SEARCH_WEB_RESEARCH.md) | 国内外 25 份公开资料、官方淘宝联盟版、GitHub 源码与第三方搜图核验（2026-12-03） | 文档/源码核验 + 网页实测 |
+| [`docs/TAOBAO_LIVE_IMAGE_SEARCH_DECISION.md`](docs/TAOBAO_LIVE_IMAGE_SEARCH_DECISION.md) | 原生实时搜图方案判断与落地路径（验收未完成） | 方案决策 |
 | [`docs/OVERSEAS_EMAIL_LOGIN.md`](docs/OVERSEAS_EMAIL_LOGIN.md) | 海外版 / 邮箱登录实测（2026-12-02） | 实测记录 |
 | [`docs/OVERSEAS_SMS_LOGIN.md`](docs/OVERSEAS_SMS_LOGIN.md) | 海外手机号发码实测（地区未开放） | 实测记录 |
 | [`docs/MAINLAND_SMS_LOGIN.md`](docs/MAINLAND_SMS_LOGIN.md) | 中国大陆号码发码实测与滑块边界 | 实测记录 |
@@ -183,6 +189,12 @@ curl -X POST http://127.0.0.1:9090/api/login/logout
 
 `confirm` 的 `sessionVerified` 恒为 `false`，必须由真实业务请求复核；网关 `bxpunish=1` 时返回 `punishUrl` / `bxuuid`，需本人完成滑块后把 Cookie 通过 `/api/login/cookie` 回填。配置见 `application.properties` 的 `login.*`（`login.sign-backend` 默认 `unidbg`，可切 `rpc`）。
 
+> 2026-12-04 实测：桥接在线时 `login.transport=auto` 会走 App 原生 Mtop 栈，
+> `POST /api/login/send-code` 可直接成功下发短信；`login.transport=http` + `sign-backend=rpc`
+> 已把签名推进到 `FAIL_SYS_USER_VALIDATE`（419，签名通过，进入风控验证）。
+> 纯 unidbg 也已进入 `FAIL_SYS_USER_VALIDATE`（419）：签名通过，剩余为风控验证。
+> 差异与 sgext 格式见 [XSGEXT_ANALYSIS.md](docs/XSGEXT_ANALYSIS.md)。
+
 ### 6. UMID / AMDC 诊断
 ```bash
 curl http://127.0.0.1:9090/api/umid/status
@@ -252,6 +264,12 @@ curl -X POST http://127.0.0.1:9090/api/search \
 
 ## 七、验证记录
 
+### 2026-12-03（原生拍立淘 / 本地识图 / 工程整理）
+- **原生拍立淘**：请求链按 `tb.pft.c → ImageSearchMtopUtil.s/j/h` 迁入 Java，acs app 网关接受签名；扫码登录成功后图搜返回真实商品（两类图片各 2 页、20 条/页、ID 交集 0）。当前阻塞为有效登录 Cookie（`USER_VALIDATE`）。见 `IMAGE_SEARCH_NATIVE.md`。
+- **本地识图**：181 张淘宝快照图库 + Chinese-CLIP 向量检索已打通至 Java API 与上传页面，端到端实测通过；不覆盖全站实时结果。见 `LOCAL_VISUAL_SEARCH.md`。
+- **设备与登录**：模拟设备身份统一到 `config/simulated-device.*`；登录四分支迁移服务端，真机原生栈 transport 记录见 `LOGIN_SERVER_PORT.md`。
+- **工程整理**：深度清洗一次性探针/脚本；`.idea/`、`.workbuddy/` 从 Git 移除（本地保留），提交 `11d0b0f` 已推送；`mvn test` 全绿（53 项）。
+
 ### 2026-12-02（登录 / 图片业务链实测）
 - 已实现纯客户端短信登录全链（prelogin / send-code / confirm / autologin / cookie / logout）与网页登录页，新增 UMID、AMDC 诊断端点。
 - 真机实测：中国大陆号码网关发码成功（返回 `smsSid`），但**未取得有效 App 会话**；海外手机号发码返回地区未开放，邮箱注册邮件发送成功但未登录。滑块验证需本人完成，未自动化绕过。详见登录实测文档。
@@ -286,7 +304,19 @@ curl -X POST http://127.0.0.1:9090/api/search \
 
 ## 八、仓库维护 / 清理规则
 
-- `target/`、`.idea/`、`*.jar`、`*.class` 已在 `.gitignore` 中；构建产物（jar / classes / test-classes / generated-* / maven-* / jna-tmp）随时可重新生成，已清理。
-- Python `__pycache__/` 与零字节占位图片不属于交付物，已清理；建议后续统一用 `find . -name __pycache__ -type d -prune -exec rm -rf {} +` 清理。
-- **不可清理**：`target/` 下文档引用的实测证据（`overseas-login/`、`real-device/`、`login-observation/`、`wua_dynamic/`、`image-business/`、`sgdex/`、`rootfs/`、`gradledex/`、`surefire-reports/` 及各 log/json）以及 `tools/` 中 study 脚本与 `docs/` 实测记录。
+2026-12-03 做过一次深度清洗，只保留关键可用代码与文档：
+
+- **保留**：`src/main/` 全部生产代码、12 个 JUnit 测试（`mvn test` 实际执行）、10 个回归/诊断探针、18 篇文档、`tools/` 中文档引用的可运行脚本、`target/visual-search/model`（721MB 运行时模型）及文档引用的实测证据目录。
+- **已删除**：11 个一次性探索探针（`Login*Probe`、`Sign*Probe/Verification`、`SmsLoginProbe`、`UmidChainProbe`、`WuaJniTrace` 等）、34 个文档中无引用的一次性研究脚本（capture / hook / trigger / quackr / sms / IDA dump 等）、IDA 分析库与测试 SO、Python 缓存、零字节占位图、可再生构建产物（`classes/`、`test-classes/`、`maven-*`、`jna-tmp/`）。
+- 所有删除文件均在 commit `22cc666` 中，可用 `git checkout HEAD -- <path>` 恢复；离线备份与完整清单见工作区外的 `taobao-cleanup-backup-20261203/DELETE_MANIFEST.md`。
+- `.idea/` 与 `.workbuddy/` 已在 commit `11d0b0f` 从 Git 移除但本地保留；忽略规则见 `.gitignore`。
+- 清洗后 `mvn test` 全绿（10 个测试类、53 项断言），文档内所有本地链接有效。
+
+**文档维护：** 19 篇文档（含 `docs/README.md`）的分类、状态术语与写作约定集中在 [`docs/README.md`](docs/README.md)；新增文档须同步加入该索引与本文索引表，并在标题下标注日期与状态。
+
+**维护约定：**
+
+- `target/`、`.idea/`、`*.jar`、`*.class` 已在 `.gitignore`；构建产物随时可重新生成。
+- **不可清理**：`target/visual-search/`（模型 + 图库 + 索引，删后需重新下载）、`target/overseas-login/`、`real-device/`、`login-observation/`、`wua_dynamic/`、`image-business/`、`sgdex/`、`rootfs/`、`gradledex/` 及各 log/json，均为文档引用的证据。
+- 清理脚本前先确认 `docs/` 中无引用；一次性探针的历史记载保留在文档中，不代表文件仍存在。
 - 操作任何真机登录 / 观察脚本前先读对应文档；只做只读观察，不自动发码、不自动过滑块、不使用非本人账号。

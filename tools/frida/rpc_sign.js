@@ -63,6 +63,9 @@ var C = {
   device: {},
   hookStatus: [],
   native70102: { attached: false, fnPtr: '', classGlobal: null, calls: 0, lastArgs: [], lastRet: '' },
+  traceNested: false,
+  nestedTrace: null,
+  lastNestedTrace: null,
   ready: false
 };
 
@@ -126,24 +129,32 @@ function attachNative70102(fnPtr) {
     Interceptor.attach(fnPtr, {
       onEnter: function (args) {
         this.cmd = args[2].toInt32();
-        if (this.cmd !== 70102) return;
-        this.env = args[0];
-        this.argsArr = args[3];
-        if (!C.native70102.classGlobal || C.native70102.classGlobal.isNull()) {
-          try {
-            var newGlobal = nJniFn(args[0], 21, 'pointer', ['pointer', 'pointer']);
-            C.native70102.classGlobal = newGlobal(args[0], args[1]);
-          } catch (e) {}
+        if (this.cmd === 70102) {
+          if (C.traceNested) {
+            C.nestedTrace = {tid: this.threadId, cmds: [], start: Date.now()};
+          }
+          if (!C.native70102.classGlobal || C.native70102.classGlobal.isNull()) {
+            try {
+              var newGlobal = nJniFn(args[0], 21, 'pointer', ['pointer', 'pointer']);
+              C.native70102.classGlobal = newGlobal(args[0], args[1]);
+            } catch (e) {}
+          }
+          C.native70102.calls++;
+          return;
         }
-        C.native70102.calls++;
-        // 不在 native 入口读参数：JNI 读字符串会触发 ART 检查，启动阶段有概率崩溃。
-        // 参数模板由上一轮已验证的抓包结果提供，这里只保留函数指针和 class 引用。
-        // C.native70102.lastArgs = nDumpObjectArray(args[0], args[3]);
+        if (C.nestedTrace && C.nestedTrace.tid === this.threadId
+            && C.nestedTrace.cmds.length < 500) {
+          C.nestedTrace.cmds.push(this.cmd);
+        }
       },
       onLeave: function (retval) {
         if (this.cmd !== 70102) return;
-        // 不在 native 返回回调里做 JNI 字符串转换；后台线程上会触发 ART JNI 检查崩溃。
         C.native70102.lastRet = String(retval);
+        if (C.nestedTrace && C.nestedTrace.tid === this.threadId) {
+          C.nestedTrace.done = true;
+          C.nestedTrace.ms = Date.now() - C.nestedTrace.start;
+          C.lastNestedTrace = C.nestedTrace;
+        }
       }
     });
     C.native70102.attached = true;
@@ -397,8 +408,10 @@ function buildFactorsMap(input, appKey, api) {
     map = HM.$new();
     map.put('appkey', appKey);
     map.put('data', input);
-    map.put('useWua', Java.use('java.lang.Boolean').valueOf(true));
+    map.put('useWua', Java.use('java.lang.Boolean').valueOf(false));
     map.put('env', Java.use('java.lang.Integer').valueOf(0));
+    map.put('bizId', Java.use('java.lang.Integer').valueOf(1));
+    map.put('flag', Java.use('java.lang.Integer').valueOf(3));
     map.put('authCode', C.authCode || '');
     map.put('extendParas', HM.$new());
     map.put('requestId', newRequestId());
@@ -407,7 +420,9 @@ function buildFactorsMap(input, appKey, api) {
   } else {
     map.put('appkey', appKey);
     map.put('data', input);
-    map.put('useWua', Java.use('java.lang.Boolean').valueOf(true));
+    map.put('useWua', Java.use('java.lang.Boolean').valueOf(false));
+    map.put('bizId', Java.use('java.lang.Integer').valueOf(1));
+    map.put('flag', Java.use('java.lang.Integer').valueOf(3));
     map.put('api', api || '');
     map.put('requestId', newRequestId());
   }
@@ -478,7 +493,17 @@ function installFactorsHook() {
         C.factorTemplate = cloneMap(map);
         log('captured getSecurityFactors template, keys=' + Object.keys(mapToObject(map)).join(','));
       }
-      return this.getSecurityFactors(map);
+      var tracing = C.traceNested;
+      if (tracing) C.nestedTrace = {tid: this.threadId, cmds: [], start: Date.now()};
+      try {
+        return this.getSecurityFactors(map);
+      } finally {
+        if (tracing && C.nestedTrace) {
+          C.nestedTrace.done = true;
+          C.nestedTrace.ms = Date.now() - C.nestedTrace.start;
+          C.lastNestedTrace = C.nestedTrace;
+        }
+      }
     };
     C.hookStatus.push('factorsHook: interface');
     return;
@@ -694,21 +719,24 @@ function installNetworkHeaderHook() {
     var AF = factoryFor('anetwork.channel.entity.RequestImpl');
     if (AF) {
       var RI = AF.use('anetwork.channel.entity.RequestImpl');
-      RI.getUrlString.implementation = function () {
-        var url = this.getUrlString();
-        try {
-          var hs = this.getHeaders();
-          var obj = {};
-          if (hs) {
-            for (var i = 0; i < hs.size(); i++) {
-              var hd = hs.get(i);
-              obj[hd.getName()] = hd.getValue();
+      RI.getHeaders.overloads.forEach(function (ov) {
+        ov.implementation = function () {
+          var list = ov.call(this);
+          if (!C.netUrlLog) C.netUrlLog = [];
+          try {
+            var obj = {};
+            var url = String(this.getUrlString());
+            for (var j = 0; j < list.size(); j++) {
+              var hd = list.get(j);
+              obj[String(hd.getName())] = String(hd.getValue());
             }
-          }
-          saveHeaders(url, obj);
-        } catch (e) {}
-        return url;
-      };
+            saveHeaders(url, obj);
+            if (!C.anetDump) C.anetDump = [];
+            if (C.anetDump.length < 20) C.anetDump.push({ url: url, headers: obj });
+          } catch (e) { C.netUrlLog.push('hdump err ' + e); }
+          return list;
+        };
+      });
       C.hookStatus.push('netANetworkHook: ok');
     }
   } catch (e) { C.hookStatus.push('netANetworkHook: ' + e); }
@@ -727,6 +755,53 @@ function setStringField(obj, name, value) {
     return true;
   } catch (e) {}
   return false;
+}
+
+/** 原生 70102（与 App 完全一致的 12 参数，useWua=false），返回四头对象。 */
+function nativeSign70102(input, appKey, api, requestId, useWua) {
+  var out = null;
+  Java.perform(function () {
+    try {
+      var F = factoryFor('com.taobao.wireless.security.adapter.JNICLibrary');
+      if (!F) { out = { error: 'JNICLibrary loader 不可用' }; return; }
+      var J = F.use('com.taobao.wireless.security.adapter.JNICLibrary');
+      var Bool = Java.use('java.lang.Boolean');
+      var Int = Java.use('java.lang.Integer');
+      var args = Java.array('java.lang.Object', [
+        String(appKey || ''), String(input || ''), Bool.valueOf(!!useWua), Int.valueOf(0),
+        String(api || ''), 'pageId=&pageName=', null, null, null,
+        String(requestId || ('r_' + Date.now())), Int.valueOf(0), Int.valueOf(0)
+      ]);
+      var HM = Java.use('java.util.HashMap');
+      out = mapToObject(Java.cast(J.doCommandNative(70102, args), HM));
+    } catch (e) {
+      out = { error: 'native 70102 失败: ' + errDetail(e) };
+    }
+  });
+  return out || { error: 'native 70102 未返回' };
+}
+
+/** 捕获 libc send 出站 HTTP，用于对齐原生请求头。 */
+function installSendCapture() {
+  try {
+    var fn = Process.getModuleByName('libc.so').getExportByName('send');
+    Interceptor.attach(fn, {
+      onEnter: function (a) {
+        try {
+          var n = a[2].toInt32();
+          if (n <= 40 || n > 65536) return;
+          var b = a[1].readByteArray(n);
+          if (!b) return;
+          var s = String.fromCharCode.apply(null, new Uint8Array(b));
+          if (s.indexOf('/gw/') >= 0 || s.indexOf('smssend') >= 0) {
+            C.lastHttp = s;
+            C.httpCount = (C.httpCount || 0) + 1;
+          }
+        } catch (e) {}
+      }
+    });
+    C.hookStatus.push('sendCapture: ok');
+  } catch (e) { C.hookStatus.push('sendCapture: ' + e); }
 }
 
 /** 复用真机已初始化 MtopRequest/Mtop 上下文，调用 App 自己的 buildParams 产签名头。 */
@@ -765,23 +840,25 @@ function signByMtop(payload) {
     // 设备字段替换成模拟值；否则 gateway 校验的 x-sign 仍绑定真机 utdid。
     if (payload.forceIdentity && payload.ctx && payload.input) {
       try {
-        var syn = JSON.parse(doSign({
-          input: payload.input,
-          appKey: payload.appKey || '',
-          api: payload.api || ''
-        }));
+        var syn = nativeSign70102(payload.input, payload.appKey || '', payload.api || '',
+            payload.requestId || out.requestId || ('r_' + Date.now()), !!payload.useWua);
         if (!syn.error) {
-          ['x-sign', 'x-sgext', 'x-mini-wua', 'x-utdid', 'x-devid', 'x-umt', 'x-gst'].forEach(function (k) {
+          out._synKeys = Object.keys(syn).join(',');
+          ['x-sign', 'sign', 'x-sgext', 'x-mini-wua', 'x-utdid', 'x-devid', 'x-umt', 'umt', 'x-gst'].forEach(function (k) {
             if (syn[k]) out[k] = syn[k];
           });
+          if (syn.sign && !syn['x-sign']) out['x-sign'] = syn.sign;
+          if (syn['x-umt']) out.umt = syn['x-umt'];
           ['utdid', 'deviceId', 'sid', 'uid', 'ttid', 'umt'].forEach(function (k) {
             if (payload.ctx[k] !== undefined) out[k] = payload.ctx[k];
           });
-          out.t = String(payload.t || out.t);
-          out._source = 'frida-real-device-buildParams+synthetic-identity';
+          // INPUT 的 t 是第 6 段（0-based 5）；必须与 form 的 t 完全一致。
+          var seg = String(payload.input).split('&');
+          out.t = String(payload.t || seg[5] || out.t);
+          out._source = 'frida-real-device-buildParams+native-70102';
           out._synthetic = true;
         } else {
-          out._syntheticError = syn.error || 'doSign failed';
+          out._syntheticError = syn.error || 'native 70102 failed';
         }
       } catch (e) {
         out._syntheticError = errDetail(e);
@@ -875,7 +952,158 @@ function invokeJnic(payload) {
   }
 }
 
+function signNative70102Impl(payloadJson) {
+    var out = null;
+    var p = {};
+    try { p = JSON.parse(payloadJson || '{}'); } catch (e) {
+      return JSON.stringify({ error: 'bad payload: ' + e });
+    }
+    Java.perform(function () {
+      try {
+        if (!p.input) { out = JSON.stringify({ error: 'input 为空' }); return; }
+        var F = factoryFor('com.taobao.wireless.security.adapter.JNICLibrary');
+        if (!F) { out = JSON.stringify({ error: 'JNICLibrary loader 不可用' }); return; }
+        var J = F.use('com.taobao.wireless.security.adapter.JNICLibrary');
+        var Boolean = Java.use('java.lang.Boolean');
+        var Integer = Java.use('java.lang.Integer');
+        var args = Java.array('java.lang.Object', [
+          String(p.appKey || C.appKey || '21646297'),
+          String(p.input),
+          Boolean.valueOf(false),
+          Integer.valueOf(0),
+          String(p.api || ''),
+          String(p.extendParas || 'pageId=&pageName=com.taobao.tao.welcome.Welcome'),
+          null, null, null,
+          String(p.requestId || ('r_' + Date.now())),
+          Integer.valueOf(p.bizId || 0),
+          Integer.valueOf(p.flag || 0)
+        ]);
+        var HM = Java.use('java.util.HashMap');
+        var ret = Java.cast(J.doCommandNative(70102, args), HM);
+        var r = mapToObject(ret);
+        r._source = 'frida-native-70102';
+        out = JSON.stringify(r);
+      } catch (e) {
+        out = JSON.stringify({ error: '70102 失败: ' + errDetail(e) });
+      }
+    });
+    return out || JSON.stringify({ error: 'Java.perform 未返回' });
+}
+
 rpc.exports = {
+  traceNestedStart: function () {
+    var impl = 'none';
+    if (globalThis.__sgDoCommandNative) {
+      Java.perform(function () { attachNative70102Dump(); });
+      impl = C.native70102.attached ? 'native' : 'none';
+    } else {
+      Java.perform(function () { if (installCmdTrace()) impl = 'java'; });
+    }
+    C.traceNested = true;
+    C.nestedTrace = {tid: null, cmds: [], start: Date.now()};
+    C.lastNestedTrace = null;
+    return JSON.stringify({ok: impl !== 'none', impl: impl});
+  },
+  traceNestedStop: function () {
+    C.traceNested = false;
+    if (C.nestedTrace) {
+      C.nestedTrace.done = true;
+      C.nestedTrace.ms = Date.now() - C.nestedTrace.start;
+      C.lastNestedTrace = C.nestedTrace;
+    }
+    return JSON.stringify({ok: true, trace: C.lastNestedTrace});
+  },
+  nestedTrace: function () {
+    return JSON.stringify({trace: C.lastNestedTrace});
+  },
+  status: function () {
+    return JSON.stringify({
+      ready: C.ready, hasUnified: !!C.unifiedComp, hasSign: !!C.signComp,
+      hasInnerSign: !!C.innerSign, hasRequestCtx: !!C.requestCtx,
+      hasRealHeads: !!C.lastRealHeads, hasSuccessHeads: !!C.successHeads,
+      hasNetHeaders: !!C.lastNetHeaders, netHeaderCount: C.netHeaderCount,
+      hasHeaderCapture: !!C.lastHeaderCapture, headerCaptureCount: C.headerCaptureCount,
+      rCallCount: C.rCallCount || 0, rSuccessCount: C.rSuccessCount || 0,
+      instanceId: C.instanceId || '', appKey: C.appKey || '',
+      authCode: C.authCode ? 'present' : '', hasTemplate: !!C.factorTemplate,
+      lastInputLen: C.lastInput ? C.lastInput.length : 0, hooks: C.hookStatus
+    });
+  },
+  httpCapture: function () {
+    return JSON.stringify({ count: C.httpCount || 0, raw: C.lastHttp || '' });
+  },
+  findClasses: function (arg) {
+    var p = String(arg || '');
+    try { var o = JSON.parse(p); p = String(o.prefix || ''); } catch (e) {}
+    var out = Java.enumerateLoadedClassesSync().filter(function (n) {
+      return n.toLowerCase().indexOf(p.toLowerCase()) >= 0;
+    });
+    return JSON.stringify(out.slice(0, 300));
+  },
+  methodsOf: function (name) {
+    try {
+      var C = Java.use(String(name));
+      var ms = C.class.getDeclaredMethods();
+      var out = [];
+      for (var i = 0; i < ms.length; i++) out.push(String(ms[i]));
+      return JSON.stringify(out);
+    } catch (e) { return JSON.stringify({ error: String(e) }); }
+  },
+  anetDump: function () {
+    return JSON.stringify(C.anetDump || []);
+  },
+  sgState: function () {
+    var out = {root: '/data/user/0/com.taobao.taobao/app_SGLib', files: [], error: null};
+    try {
+      Java.perform(function () {
+        try {
+          var F = Java.use('java.io.File');
+          var root = F.$new(out.root);
+          var stack = [root];
+          while (stack.length && out.files.length < 4000) {
+            var d = stack.pop();
+            var list = d.listFiles();
+            if (!list) continue;
+            for (var i = 0; i < list.length; i++) {
+              var f = list[i];
+              var abs = String(f.getAbsolutePath());
+              var rel = abs.substring(out.root.length + 1);
+              if (f.isDirectory()) {
+                out.files.push({path: rel, dir: true});
+                stack.push(f);
+              } else {
+                out.files.push({path: rel, dir: false,
+                  size: Number(f.length()), mtime: Number(f.lastModified())});
+              }
+            }
+          }
+        } catch (e) { out.error = errDetail(e); }
+      });
+    } catch (e) { out.error = errDetail(e); }
+    return JSON.stringify(out);
+  },
+  sgFile: function (rel) {
+    var out = {path: rel, size: 0, b64: '', error: null};
+    try {
+      Java.perform(function () {
+        try {
+          var F = Java.use('java.io.File');
+          var f = F.$new('/data/user/0/com.taobao.taobao/app_SGLib', String(rel));
+          if (!f.isFile()) { out.error = 'not a file'; return; }
+          var n = Number(f.length());
+          if (n > 4194304) { out.error = 'too large'; return; }
+          var fis = Java.use('java.io.FileInputStream').$new(f);
+          var buf = Java.array('byte', new Array(n).fill(0));
+          var read = fis.read(buf);
+          fis.close();
+          var B64 = Java.use('android.util.Base64');
+          out.size = read;
+          out.b64 = String(B64.encodeToString(buf, 2));
+        } catch (e) { out.error = errDetail(e); }
+      });
+    } catch (e) { out.error = errDetail(e); }
+    return JSON.stringify(out);
+  },
   appCookies: function (url) {
     var out = { cookie: '', error: null };
     try {
@@ -1248,226 +1476,34 @@ rpc.exports = {
     }
     Java.perform(function () {
       try {
-        if (!C.successRArgs || !C.successRThis) {
-          out = JSON.stringify({ error: '没有成功的 r() 入参可供重放，请先触发真机搜索' });
-          return;
-        }
-        var orig = C.successRArgs;
+        if (!payload.data) { out = JSON.stringify({ error: 'data 为空' }); return; }
+        if (!C.innerSign) { out = JSON.stringify({ error: 'n9f 实例尚未捕获' }); return; }
+        var inst = C.innerSign;
         var HM = Java.use('java.util.HashMap');
-        var p1 = orig[0];
-        var p2 = orig[1];
-        // 可选覆盖字段
-        if (payload.data) p1.put('data', String(payload.data));
-        if (payload.api) p1.put('api', String(payload.api));
-        if (payload.t) p1.put('t', String(payload.t));
-        if (payload.v) p1.put('v', String(payload.v));
-        var api = payload.api || safeStr(orig[2]);
-        var ver = payload.v || safeStr(orig[3]);
-        var useWua = payload.useWua === undefined ? true : !!payload.useWua;
-        var reqId = payload.requestId || safeStr(orig[5]) || 'rpc_replay';
-        var ret = C.successRThis.r(p1, p2, api, ver, useWua, reqId);
+        var p1 = HM.$new();
+        p1.put('appkey', String(payload.appKey || C.appKey || '21646297'));
+        p1.put('data', String(payload.data));
+        p1.put('useWua', Java.use('java.lang.Boolean').valueOf(!!payload.useWua));
+        p1.put('env', Java.use('java.lang.Integer').valueOf(0));
+        p1.put('api', String(payload.api || ''));
+        p1.put('extendParas', HM.$new());
+        p1.put('requestId', String(payload.requestId || 'rpc_replay'));
+        p1.put('mtopBusiness', '');
+        var p2 = HM.$new();
+        var api = String(payload.api || '');
+        var ver = String(payload.v || '1.0');
+        var useWua = !!payload.useWua;
+        var reqId = String(payload.requestId || 'rpc_replay');
+        var ret = inst.r(p1, p2, api, ver, useWua, reqId);
         var r = mapToObject(ret);
-        r._source = 'frida-real-innerSign.r-replay';
+        r._source = 'frida-real-device-innerSign-replay';
         r._api = api;
         out = JSON.stringify(r);
       } catch (e) {
         out = JSON.stringify({ error: 'replay 失败: ' + errDetail(e) });
       }
     });
-    return out || JSON.stringify({ error: 'Java.perform 未返回结果' });
-  },
-
-  /** 直接返回最近一次真机 buildParams 产出的四头快照（无需重新签名，保真度最高） */
-  realHeads: function () {
-    if (!C.lastRealHeads) {
-      return JSON.stringify({ error: '尚未捕获真机四头，请先触发一次 App 搜索',
-        hasRequestCtx: !!C.requestCtx });
-    }
-    var h = JSON.parse(JSON.stringify(C.lastRealHeads));
-    h._capturedAt = C.lastRealHeadsTime;
-    h._source = 'frida-real-device-buildParams-snapshot';
-    return JSON.stringify(h);
-  },
-
-  signByMtop: function (payloadJson) {
-    var out = null;
-    var payload = {};
-    try { payload = JSON.parse(payloadJson || '{}'); } catch (e) {
-      return JSON.stringify({ error: 'bad payload: ' + e });
-    }
-    Java.perform(function () { out = signByMtop(payload); });
-    return out || JSON.stringify({ error: 'Java.perform 未返回结果' });
-  },
-
-  nativeSign: function (payloadJson) {
-    var out = null;
-    var payload = {};
-    try { payload = JSON.parse(payloadJson || '{}'); } catch (e) {
-      return JSON.stringify({ error: 'bad payload: ' + e });
-    }
-    Java.perform(function () { out = nativeInvoke70102(payload.args || []); });
-    return out || JSON.stringify({ error: 'Java.perform 未返回结果' });
-  },
-
-  findJnicClasses: function () {
-    var out = [];
-    Java.perform(function () {
-      try {
-        Java.enumerateLoadedClassesSync().forEach(function (name) {
-          if (name.indexOf('JNIC') >= 0 || name.indexOf('security.adapter') >= 0
-              || name.indexOf('security.sdk') >= 0) {
-            var methods = [];
-            try {
-              Java.use(name).class.getDeclaredMethods().forEach(function (m) {
-                if (String(m.getName()).indexOf('doCommand') >= 0
-                    || String(m.getName()).indexOf('sign') >= 0) methods.push(String(m));
-              });
-            } catch (e) {}
-            out.push(name + ' :: ' + methods.join(' | '));
-          }
-        });
-      } catch (e) { out.push('err ' + e); }
-    });
-    return JSON.stringify(out);
-  },
-
-  lastCapture: function () {
-    return JSON.stringify({ api: C.lastRealApi, args: C.lastRealArgs,
-      params: C.lastRealParams, paramsAfter: C.lastRealParamsAfter, result: C.lastRealResult,
-      f: C.last_f, g: C.last_g, sdkSign: C.sdkSign, jnicLog: C.jnicLog,
-      jnicArgs: C.jnicArgs, jnicRet: C.jnicRet,
-      hasJnic: !!C.jnicInstance, hasTemplate: !!C.factorTemplate });
-  },
-
-  debugInstances: function () {
-    var out = [];
-    Java.perform(function () {
-      try {
-        Java.choose('tb/n9f', {
-          onMatch: function (inst) {
-            var line = 'n9f: ';
-            ['a', 'c', 'e', 'f'].forEach(function (k) {
-              try {
-                var v = inst[k].value;
-                line += k + '=' + (v === null ? 'null' : safeStr(v.getClass().getName())) + ' ';
-              } catch (e) { line += k + '=ERR(' + e + ') '; }
-            });
-            out.push(line);
-          },
-          onComplete: function () {}
-        });
-      } catch (e) { out.push('choose n9f err ' + e); }
-      try {
-        Java.choose('mtopsdk.mtop.global.MtopConfig', {
-          onMatch: function (cfg) {
-            var line = 'cfg: ';
-            ['appKey', 'ttid', 'utdid', 'deviceId', 'wuaAuthCode'].forEach(function (k) {
-              try { line += k + '=' + safeStr(cfg[k].value) + ' '; } catch (e) { line += k + '=ERR '; }
-            });
-            out.push(line);
-            return 'stop';
-          },
-          onComplete: function () {}
-        });
-      } catch (e) { out.push('choose cfg err ' + e); }
-    });
-    return JSON.stringify(out);
-  },
-
-  status: function () {
-    var r = { ready: C.ready, hasUnified: !!C.unifiedComp, hasSign: !!C.signComp,
-      hasInnerSign: !!C.innerSign, hasRequestCtx: !!C.requestCtx,
-      hasRealHeads: !!C.lastRealHeads, hasSuccessHeads: !!C.successHeads,
-      hasNetHeaders: !!C.netHeaders, netHeaderCount: C.netHeaderCount || 0,
-      hasHeaderCapture: !!C.headerCapture, headerCaptureCount: C.headerCaptureCount || 0,
-      rCallCount: C.rCallCount || 0, rSuccessCount: C.rSuccessCount || 0,
-      instanceId: C.instanceId, appKey: C.appKey,
-      authCode: C.authCode ? 'present' : '', hasTemplate: !!C.factorTemplate,
-      lastInputLen: C.lastInput.length, hooks: C.hookStatus };
-    return JSON.stringify(r);
-  },
-
-  deviceInfo: function () {
-    var out = null;
-    Java.perform(function () { out = JSON.stringify(C.device); });
-    return out || JSON.stringify(C.device);
-  },
-
-  /** 直接调用真机 InnerSignImpl.r(...)：与 App 搜索时走同一入口，内部自行初始化 middle-tier */
-  signByInner: function (payloadJson) {
-    var out = null;
-    var payload = {};
-    try { payload = JSON.parse(payloadJson || '{}'); } catch (e) { return JSON.stringify({ error: 'bad payload: ' + e }); }
-    Java.perform(function () {
-      try {
-        ensureComponents();
-        if (!C.innerSign) { out = JSON.stringify({ error: 'InnerSignImpl 实例不可用' }); return; }
-        var HM = Java.use('java.util.HashMap');
-        var p1 = objectToMap(payload.params || {});
-        var p2 = objectToMap(payload.extend || {});
-        var api = payload.api || safeStr(p1.get('api') || '');
-        var ver = payload.version || safeStr(p1.get('v') || '1.0');
-        var ret = C.innerSign.r(p1, p2, api, ver, true, payload.requestId || '');
-        var r = mapToObject(ret);
-        r['_source'] = 'frida-real-innerSign.r';
-        r['_api'] = api;
-        out = JSON.stringify(r);
-      } catch (e) {
-        out = JSON.stringify({ error: 'InnerSignImpl.r 失败: ' + e });
-      }
-    });
-    return out || JSON.stringify({ error: 'Java.perform 未返回结果' });
-  },
-
-  /** 精确复刻 tb/n9f.r 的四头组装：f() 生成 INPUT -> getSecurityFactors() */
-  signExact: function (payloadJson) {
-    var out = null;
-    var payload = {};
-    try { payload = JSON.parse(payloadJson || '{}'); } catch (e) { return JSON.stringify({ error: 'bad payload: ' + e }); }
-    Java.perform(function () {
-      var step = {};
-      try {
-        ensureComponents();
-        if (!C.innerSign) throw new Error('InnerSignImpl 不可用');
-        var HM = Java.use('java.util.HashMap');
-        var p1 = objectToMap(payload.params || {});
-        var p2 = objectToMap(payload.extend || {});
-        var appKey = String(payload.appKey || p1.get('appKey') || '21646297');
-
-        // 1) 真机自己拼 INPUT（tb/n9f.f）
-        var factors = C.innerSign.f(p1, appKey, true);
-        step.factors = mapToObject(factors);
-        var input = safeStr(factors.get('INPUT'));
-        step.input = input;
-        if (!input) throw new Error('INPUT 为空');
-
-        // 2) 真机 getSecurityFactors（tb/n9f.r 后半段）
-        if (!C.unifiedComp) throw new Error('unifiedComp 不可用: ' + C.hookStatus.join(' | '));
-        var auth = '';
-        try { auth = safeStr(C.innerSign.a()); } catch (e) { step.authErr = String(e); }
-        if (!auth) auth = C.authCode || '';
-        var env = 0;
-        try { env = C.innerSign.m(); } catch (e) {}
-        var m = HM.$new();
-        m.put('appkey', appKey);
-        m.put('data', input);
-        m.put('useWua', Java.use('java.lang.Boolean').valueOf(true));
-        m.put('env', Java.use('java.lang.Integer').valueOf(env));
-        m.put('authCode', auth);
-        m.put('extendParas', p2);
-        m.put('requestId', String(payload.requestId || ''));
-        m.put('api', safeStr(p1.get('api')));
-        m.put('mtopBusiness', safeStr(p1.get('mtopBusiness')));
-        var ret = C.unifiedComp.getSecurityFactors(m);
-        step.headers = mapToObject(ret);
-        step._source = 'frida-real-device-exact';
-        out = JSON.stringify(step);
-      } catch (e) {
-        step.error = errDetail(e);
-        out = JSON.stringify(step);
-      }
-    });
-    return out || JSON.stringify({ error: 'Java.perform 未返回结果' });
+    return out || JSON.stringify({ error: 'Java.perform 未返回' });
   },
 
   /** 诊断：直接调用 InnerSignImpl.l(s1,s2) 老协议签名 */
@@ -1486,6 +1522,16 @@ rpc.exports = {
     return out || JSON.stringify({ error: 'Java.perform 未返回结果' });
   },
 
+  /** 直接调用原生 70102（useWua=false，12 参数与 App 完全一致），返回原生四头。 */
+  signByMtop: function (payloadJson) {
+    var p = {};
+    try { p = JSON.parse(payloadJson || '{}'); } catch (e) {
+      return JSON.stringify({ error: 'bad payload: ' + e });
+    }
+    return signByMtop(p);
+  },
+  sign70102: function (payloadJson) { return signNative70102Impl(payloadJson); },
+  signByInner: function (payloadJson) { return signNative70102Impl(payloadJson); },
   signRequest: function (payloadJson) {
     var out = null;
     var payload = {};
@@ -1505,6 +1551,73 @@ rpc.exports = {
     return out || JSON.stringify({ error: 'Java.perform 未返回结果' });
   }
 };
+
+/** Java 层 doCommandNative 命令号追踪（按需安装，只记录 int）。 */
+function installCmdTrace() {
+  if (C.cmdTraceInstalled) return true;
+  try {
+    var factory = factoryFor('com/taobao/wireless/security/adapter/JNICLibrary');
+    if (!factory) return false;
+    var JC = factory.use('com/taobao/wireless/security/adapter/JNICLibrary');
+    JC.doCommandNative.overloads.forEach(function (ov) {
+      ov.implementation = function (cmd, args) {
+        try {
+          var n = parseInt(String(cmd), 10);
+          if (C.traceNested && C.nestedTrace && C.nestedTrace.cmds.length < 800) {
+            C.nestedTrace.cmds.push(n);
+          }
+        } catch (e) {}
+        return ov.apply(this, arguments);
+      };
+    });
+    C.cmdTraceInstalled = true;
+    C.cmdTraceClass = JC.$className;
+    return true;
+  } catch (e) {
+    C.hookStatus.push('cmdTrace: ' + e);
+    return false;
+  }
+}
+
+
+function installRouterTrace() {
+  if (C.routerTraceInstalled) return;
+  var tries = 0;
+  var timer = setInterval(function () {
+    Java.perform(function () {
+      if (C.routerTraceInstalled) { clearInterval(timer); return; }
+      try {
+        var found = null;
+        var factory = factoryFor('com.alibaba.wireless.security.mainplugin.SecurityGuardMainPlugin');
+        if (!factory) return;
+        factory.choose('com.alibaba.wireless.security.mainplugin.SecurityGuardMainPlugin', {
+          onMatch: function (inst) { if (!found) { found = inst; return 'stop'; } },
+          onComplete: function () {}
+        });
+        if (!found) return;
+        var router = found.getRouter();
+        if (!router) return;
+        var R = factory.use(router.$className);
+        R.doCommand.overloads.forEach(function (ov) {
+          ov.implementation = function () {
+            try {
+              var cmd = arguments.length > 0 ? parseInt(String(arguments[0]), 10) : -1;
+              if (C.traceNested && C.nestedTrace && C.nestedTrace.cmds.length < 800) {
+                C.nestedTrace.cmds.push(cmd);
+              }
+            } catch (e) {}
+            return ov.apply(this, arguments);
+          };
+        });
+        C.routerTraceInstalled = true;
+        C.routerClass = router.$className;
+        clearInterval(timer);
+        log('router trace installed: ' + router.$className);
+      } catch (e) { C.hookStatus.push('routerTrace: ' + e); }
+    });
+    if (++tries > 100) clearInterval(timer);
+  }, 200);
+}
 
 Java.perform(function () {
   log('loading real-device sign RPC');
@@ -1569,10 +1682,9 @@ Java.perform(function () {
     C.hookStatus.push('innerSign.r: ok');
   } catch (e) { C.hookStatus.push('innerSign.r: ' + e); }
   installSdkSignHook();
-  // install70102Hook() / installNative70102Dump() 已禁用：
-  // 它们对高频 doCommandNative 做 JNI dump，会触发 JNI 异常并导致淘宝进程重启，
-  // 且对 buildParams 主路径无用。真机四头改由 buildParams hook 直接快照。
+  // 当前插件 ClassLoader 下 Router 类不可用；native cmd hook 改为 trace-start 时按需安装。
   installBuildParamsHook();
+  installSendCapture();
   installNetworkHeaderHook();
   ensureComponents();
   log('ready=' + C.ready + ' hooks=' + C.hookStatus.join(' | '));

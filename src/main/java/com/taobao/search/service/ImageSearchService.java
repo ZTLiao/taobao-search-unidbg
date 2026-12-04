@@ -84,9 +84,9 @@ public class ImageSearchService {
     @Value("${image.timeout-ms:45000}")
     private int timeoutMs;
 
-    /** true=App 原生 Mtop 栈；false=手工 HTTP（rpc/unidbg 签名 + 登录 Cookie）。 */
-    @Value("${image.native:true}")
-    private boolean useNative;
+    /** auto=bridge 在线走原生栈，否则纯服务端；native/http 可强制。 */
+    @Value("${image.transport:auto}")
+    private String imageTransport;
 
     /** 手工 HTTP 链路补 App WebView Cookie（x5secdata 等）。 */
     @Value("${image.app-cookie:true}")
@@ -158,7 +158,10 @@ public class ImageSearchService {
             return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH, backend,
                     "App 原生图搜需要 rpc 或 unidbg 签名后端");
         }
-        // 有原生栈时优先使用：签名、请求形态、会话均由真机 App 负责。
+        // auto：bridge 在线才走原生栈；否则落纯服务端签名链路。
+        boolean useNative = "native".equalsIgnoreCase(imageTransport)
+                || ("auto".equalsIgnoreCase(imageTransport) && nativeSearch != null
+                    && nativeSearch.isAvailable());
         if (useNative && nativeSearch != null && nativeSearch.isConfigured()) {
             ApiResponse nativeResult = nativeSearch.search(TaobaoConstants.API_IMAGE_SEARCH,
                     TaobaoConstants.API_IMAGE_SEARCH_VERSION, JSON.toJSONString(biz), "POST");

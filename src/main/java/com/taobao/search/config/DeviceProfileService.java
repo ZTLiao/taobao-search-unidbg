@@ -35,6 +35,10 @@ public class DeviceProfileService {
         } else {
             log.info("模拟设备已加载：{} {} / Android {} / utdid={}",
                     profile.deviceBrand, profile.deviceModel, profile.osVersion, profile.utdid);
+            if (profile.deviceBrand != null && profile.deviceModel != null) {
+                com.taobao.search.jni.TaobaoJni.configureProfile(profile.deviceBrand,
+                        profile.deviceModel, profile.osVersion, null);
+            }
         }
     }
 

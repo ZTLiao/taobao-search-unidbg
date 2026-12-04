@@ -1,5 +1,8 @@
 # 淘宝原生拍立淘：服务端迁移与在线验收
 
+> 记录日期：2026-12-03　|　状态：已实现 + 在线探测
+> 一句话结论：原生拍立淘请求链已迁入 Java，acs app 网关接受签名，卡在 USER_VALIDATE 登录。
+
 本文记录把淘宝 App 的图片搜索业务链迁到 SpringBoot 的**当前实现**。结论先说：
 
 - 请求形状已按反编译重写，签名层已在线通过；
@@ -21,7 +24,7 @@ POST /api/image_search
   → 去重、按 page/pageSize 切片
 ```
 
-原生栈的调用与登录共用 `sign.rpc.native-search-url`；`image.native=true`（默认）时图搜优先走该路径，`nativeSearch` 未配置才回退手工 HTTP。手工链路会从 App WebView 取 `x5secdata` 等 Cookie 一并发送。
+原生栈的调用与登录共用 `sign.rpc.native-search-url`；`image.transport=auto`（默认）时 bridge 在线才走原生栈，否则纯服务端 unidbg/rpc 签名。手工链路会从 App WebView 取 `x5secdata` 等 Cookie 一并发送。
 
 ## 反编译依据
 
@@ -64,7 +67,7 @@ tb.pft.c()
 
 1. Base64/本地路径先解码，校验 10MB，最长边缩放至 `image.max-dimension`（默认 1600），再按 `quality`（默认 70）重编码 JPEG。PNG 不会直传。
 2. 生成真实像素区域 `0,w,0,h`，组装完整 App 参数与外层 `params/appId`。
-3. 默认 `image.native=true`，优先让真机 App 的 Mtop 栈发请求；只接受 `unidbg/rpc` 作为回退签名。
+3. 默认 `image.transport=auto`：bridge 在线走 App 原生栈，否则纯服务端 `unidbg/rpc` 签名。
 4. 原生响应是模板结构，解析 `combos[].insertItems` 与 `combos[].pages`，兼容旧 `result/items/list`。
 5. 商品字段展平输出 `itemId/title/price/picUrl/auctionURL/sellerId/shopId/source/retrievedAt`，按商品 ID 去重。
 6. 原生一次最多回 60 条，服务端按 `page/pageSize` 切片，保证翻页拿到不同条目。
@@ -143,20 +146,32 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:9090/api/login/cookie `
 
 
 
-推荐启动（真机 App 原生栈）：
+## 启动方式
+
+### A. 纯服务端（默认，不需要桥接）
 
 ```powershell
-# 1) App 保持前台/在线，frida-server 已启动
-python tools/frida_rpc_bridge.py --port 9191
-# 2) 另一个终端
 mvn spring-boot:run "-Dspring-boot.run.jvmArguments=-Dmtop.protocol=app -Dunidbg.enabled=true ^
- -Dsign.rpc.url=http://127.0.0.1:9191/api/sign ^
- -Dsign.rpc.native-search-url=http://127.0.0.1:9191/api/search/native ^
- -Dlogin.transport=native -Dlogin.sign-backend=rpc -Dimage.native=true ^
+ -Dlogin.transport=auto -Dlogin.sign-backend=unidbg -Dimage.transport=auto ^
  -Dmtop.gateway=https://acs.m.taobao.com/gw/ -Dmtop.app-key=21646297"
 ```
 
-原生 transport 下登录 prelogin、发短信、二维码生成均已真实返回 `SUCCESS/3000`，扫码登录后图搜返回真实商品。手工 HTTP form 保留为无桥接回退。
+- 图搜可纯服务端完成：unidbg 签名已过网关签名层，游客/伪 Cookie 会稳定落在 `FAIL_SYS_USER_VALIDATE`；
+- 登录有两条路：浏览器登录后注入 Cookie（见 `/login.html` 的 Cookie 注入），或临时开桥接；
+- 纯服务端短信/扫码登录目前仍会被 `FAIL_SYS_ILEGEL_SIGN` 拦住（缺 SG 运行时 WUA/x-gst）。
+
+### B. 可选桥接（登录最完整）
+
+```powershell
+python tools/frida_rpc_bridge.py --port 9191
+mvn spring-boot:run "-Dspring-boot.run.jvmArguments=-Dmtop.protocol=app -Dunidbg.enabled=true ^
+ -Dsign.rpc.url=http://127.0.0.1:9191/api/sign ^
+ -Dsign.rpc.native-search-url=http://127.0.0.1:9191/api/search/native ^
+ -Dlogin.transport=auto -Dlogin.sign-backend=rpc -Dimage.transport=auto ^
+ -Dmtop.gateway=https://acs.m.taobao.com/gw/ -Dmtop.app-key=21646297"
+```
+
+`auto` 会探测 bridge `/health`：在线走原生栈，离线自动回落到纯服务端，启动参数无需改。原生 transport 下登录 prelogin、发短信、二维码生成均已真实返回 `SUCCESS/3000`，扫码登录后图搜返回真实商品。
 
 手工 form 与 unidbg 的设备身份来自 `config/simulated-device.json`（默认新模拟设备，见
 [DEVICE_PROFILE.md](DEVICE_PROFILE.md)）；原生栈在发请求前由 bridge 临时把画像身份注册进

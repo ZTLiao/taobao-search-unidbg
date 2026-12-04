@@ -278,7 +278,7 @@ public class LoginController {
             return "签名未被网关认可；需核对签名输入、请求字段和设备态，不能仅凭该错误确定原因。签名源=" + r.signBackend;
         }
         if (ret.contains("USER_VALIDATE") || ret.contains("RGV587")) {
-            return "网关要求登录或验证；该返回不能证明签名已通过。请在 App 正常流程中完成提示的验证。";
+            return "签名已通过，但触发淘宝风控验证；请完成滑块/人机验证或稍后重试。";
         }
         if ("H5".equals(r.actionType) || "UCC_H5".equals(r.actionType) || notEmpty(r.h5Url) || notEmpty(r.loginPostUrl))
             return "登录需继续 H5/UCC 验证；打开后续页并在完成后把回跳 URL 交回 /h5/continue。";

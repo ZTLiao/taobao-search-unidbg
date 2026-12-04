@@ -50,7 +50,8 @@ public class UnidbgMtopSigner implements MtopSigner {
                             SgPaths.mainZipPath(),
                             SgPaths.totemPath(),
                             com.taobao.search.config.TaobaoConstants.APP_KEY,
-                            com.taobao.search.config.TaobaoConstants.APP_VERSION,
+                            System.getProperty("sg.app-version",
+                                    com.taobao.search.config.TaobaoConstants.APP_VERSION),
                             false);
                 }
             }
@@ -97,12 +98,12 @@ public class UnidbgMtopSigner implements MtopSigner {
                 ? umidSimulator.token() : deviceUmt;
         if (effectiveUmt != null && !effectiveUmt.trim().isEmpty()) {
             String xUmt = result.get("x-umt");
-            if (xUmt == null || xUmt.matches("0+")) {
-                result.put("x-umt", effectiveUmt.trim());
-                log.debug("x-umt 全零已由 UMID 模拟器替换为 umt source={} len={}",
-                        umidSimulator == null ? "config" : umidSimulator.status().get("source"),
-                        effectiveUmt.trim().length());
-            }
+            // 70102 无 UMID 本地态时会退化为 utdid 或全零；统一覆盖成配置/模拟器 umt，
+            // 保证 x-umt、form umt、riskControlInfo.umidToken 三处同源。
+            result.put("x-umt", effectiveUmt.trim());
+            log.debug("x-umt 已由 UMID 模拟器统一为 umt source={} len={} native={}",
+                    umidSimulator == null ? "config" : umidSimulator.status().get("source"),
+                    effectiveUmt.trim().length(), xUmt == null ? "null" : xUmt.length());
         }
         // 关键：x-sign 是 native 用「未初始化的 UMID token」参与哈希算出来的，
         // 事后只换 x-umt 头无法修复 x-sign（HOOK_GUIDE §28.4/28.5 实测）。

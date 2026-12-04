@@ -235,7 +235,9 @@ def sign_payload(body):
     # 首选真机 App 自己的 buildParams：复用已初始化 MtopRequest/Mtop 上下文，
     # 由 App 现场生成 x-sign/x-mini-wua/x-sgext/x-umt，保真度最高。
     result = rpc_json('sign_by_mtop', json.dumps({
-        'api': api, 'version': version, 'data': data, 'appKey': appkey
+        'api': api, 'version': version, 'data': data, 'appKey': appkey,
+        't': t, 'ctx': ctx, 'input': input_str, 'requestId': body.get('requestId') or '',
+        'forceIdentity': bool(body.get('forceIdentity'))
     }, ensure_ascii=False))
     if result and not result.get('error') and any(k.startswith('x-') for k in result):
         # buildParams 同步写入了 paramsAfter（sid/uid/umt/ttid/pv/nq 等）；
@@ -308,8 +310,27 @@ class Handler(BaseHTTPRequestHandler):
                 q = urllib.parse.urlparse(self.path).query
                 url = urllib.parse.parse_qs(q).get('url', ['https://acs.m.taobao.com/'])[0]
                 self._send(rpc_json('appCookies', url))
+            elif self.path.startswith('/sg-state'):
+                self._send(rpc_json('sgState'))
+            elif self.path.startswith('/sg-file'):
+                q = urllib.parse.urlparse(self.path).query
+                rel = urllib.parse.parse_qs(q).get('path', [''])[0]
+                self._send(rpc_json('sgFile', rel))
+            elif self.path.startswith('/trace-start'):
+                self._send(rpc_json('traceNestedStart'))
+            elif self.path.startswith('/trace-stop'):
+                self._send(rpc_json('traceNestedStop'))
+            elif self.path.startswith('/trace'):
+                self._send(rpc_json('nestedTrace'))
             elif self.path.startswith('/debug/'):
-                self._send(rpc_json(self.path[len('/debug/'):].split('?')[0]))
+                name = self.path[len('/debug/'):].split('?')[0]
+                q = urllib.parse.urlparse(self.path).query
+                a = urllib.parse.parse_qs(q)
+                val = (a.get('prefix') or a.get('q') or [''])[0]
+                r = rpc_json(name, val) if val else rpc_json(name)
+                if isinstance(r, list):
+                    r = {'result': r}
+                self._send(r)
             else:
                 self._send({'error': 'not found'}, 404)
         except Exception as e:
@@ -322,6 +343,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = rpc_json('login_wua', json.dumps(body, ensure_ascii=False))
             elif self.path.startswith('/api/login/device-token-sign'):
                 result = rpc_json('deviceTokenSign', json.dumps(body, ensure_ascii=False))
+            elif self.path.startswith('/api/sign/70102'):
+                result = rpc_json('sign70102', json.dumps(body, ensure_ascii=False))
             elif self.path.startswith('/api/sign/mtop'):
                 result = rpc_json('sign_by_mtop', json.dumps(body, ensure_ascii=False))
             elif self.path.startswith('/api/sign/native'):
@@ -336,6 +359,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = rpc_json('sign_legacy', json.dumps({
                     'input': body.get('input', ''), 'appKey': body.get('appKey', '21646297')
                 }))
+            elif self.path.startswith('/debug/'):
+                result = rpc_json(self.path[len('/debug/'):].split('?')[0],
+                                  json.dumps(body, ensure_ascii=False))
             elif self.path.startswith('/api/search/native-main'):
                 # 主线程版：把 syncRequest post 到 App UI 线程执行（验证签名上下文）
                 result = rpc_json('nativeSearchOnMain', json.dumps(body, ensure_ascii=False))

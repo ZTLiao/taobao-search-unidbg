@@ -17,6 +17,8 @@ public class RealDeviceProfile {
 
     public String utdid;
     public String deviceId;
+    public String sid;
+    public String uid;
     public String umt;
     public String appKey;
     public String ttid;

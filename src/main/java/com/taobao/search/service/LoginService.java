@@ -87,7 +87,7 @@ public class LoginService {
     @Value("${login.transport:http}")
     private String loginTransport;
 
-    @Value("${mtop.app-key:21646297}")
+    @Value("${login.app-key:21646297}")
     private String appKey;
 
     @Value("${mtop.ttid:231200@taobao_android_10.69.10}")
@@ -123,6 +123,10 @@ public class LoginService {
     /** 默认用 profile 真机身份；true 时改用搜索会话身份（实验开关）。 */
     @Value("${login.use-session-identity:false}")
     private boolean useSessionIdentity;
+
+    /** all=带 x-mini-wua/x-sgext/wua 等；sign-only=只发 form.sign/x-sign，用于分层排查。 */
+    @Value("${login.security-headers:all}")
+    private String securityHeaders;
 
     @Value("${login.sdk-version:android_5.3.15}")
     private String sdkVersion;
@@ -323,6 +327,8 @@ public class LoginService {
         signerRouter.prepare(signBackend, ctx);
     }
 
+    private final ThreadLocal<String> lastWua = new ThreadLocal<String>();
+
     private ClientLoginRequest.Wua wua(long nowMs) {
         prepareSigner();
         String ts = String.valueOf(nowMs);
@@ -330,13 +336,19 @@ public class LoginService {
         if ("snapshot".equalsIgnoreCase(wuaSource)) {
             if (p == null || !p.hasWua()) throw new IllegalStateException("login.wua-source=snapshot 但真机快照无 WUA");
             // 快照与当前请求时间不绑定，只能用于离线对比，不能作为在线成功依据。
+            lastWua.set(p.wua);
             return new ClientLoginRequest.Wua(p.wua, p.wuaT == null || p.wuaT.isEmpty() ? ts : p.wuaT);
+        }
+        if ("none".equalsIgnoreCase(wuaSource)) {
+            lastWua.set("");
+            return new ClientLoginRequest.Wua("", ts);
         }
         if (!"live".equalsIgnoreCase(wuaSource)) throw new IllegalArgumentException("未知 login.wua-source: " + wuaSource);
         String effectiveAppKey = p != null && notEmpty(p.appKey) ? p.appKey : appKey;
         String value = signerRouter.wua(ts, effectiveAppKey, wuaEnv, signBackend);
         if (!notEmpty(value)) throw new IllegalStateException("签名后端 " + signBackend
                 + " 未能生成当次 WUA；拒绝用过期快照/空 WUA 发送登录请求");
+        lastWua.set(value);
         return new ClientLoginRequest.Wua(value, ts);
     }
 
@@ -752,7 +764,9 @@ public class LoginService {
                              String phone, String smsSid) {
         LoginResult r = new LoginResult();
         r.api = api;
-        if ("native".equalsIgnoreCase(loginTransport) && nativeClient != null && nativeClient.isConfigured()) {
+        if (nativeClient != null && nativeClient.isConfigured()
+                && ("native".equalsIgnoreCase(loginTransport)
+                    || ("auto".equalsIgnoreCase(loginTransport) && nativeClient.isAvailable()))) {
             return callNative(api, data, isLogin, phone);
         }
         long t = System.currentTimeMillis() / 1000;
@@ -783,6 +797,8 @@ public class LoginService {
 
         String sessionSid = session.mtopSid();
         String sessionUid = session.mtopUid();
+        if (!notEmpty(sessionSid) && prof != null && notEmpty(prof.sid)) sessionSid = prof.sid;
+        if (!notEmpty(sessionUid) && prof != null && notEmpty(prof.uid)) sessionUid = prof.uid;
         String sessionCookie = session.cookieHeader();
         SignContext ctx = new SignContext(effUtdid, effDeviceId, sessionSid, sessionUid, effTtid,
                 effExtdata, effXFeatures, loginLat, loginLng).withUmt(effUmt);
@@ -874,16 +890,36 @@ public class LoginService {
         p.put("x-app-ver", rpcBackend && notEmpty(sign.get("x-app-ver"))
                 ? sign.get("x-app-ver") : effAppVersion);
 
-        p.put("extdata", effExtdata);
-        p.put("netType", effNetType);
-        p.put("nq", effNq);
-        p.put("pv", effPv);
+        p.put("extdata", rpcBackend && notEmpty(sign.get("extdata"))
+                ? sign.get("extdata") : effExtdata);
+        p.put("netType", rpcBackend && notEmpty(sign.get("netType"))
+                ? sign.get("netType") : effNetType);
+        p.put("nq", rpcBackend && notEmpty(sign.get("nq")) ? sign.get("nq") : effNq);
+        p.put("pv", rpcBackend && notEmpty(sign.get("pv")) ? sign.get("pv") : effPv);
+        boolean allSec = !"sign-only".equalsIgnoreCase(securityHeaders);
+        RealDeviceProfile profNow = profile();
+        // rpc/native 后端返回的是当次签名实际覆盖的指纹，必须优先于 profile 快照；
+        // 否则头部被旧 sgext/mini-wua 覆盖，x-sign 必判 ILLEGAL。
         String formMiniWua = sign.get("x-mini-wua");
-        if (notEmpty(formMiniWua)) p.put("x-mini-wua", formMiniWua);
+        if (!notEmpty(formMiniWua) && profNow != null && notEmpty(profNow.miniWua)) {
+            formMiniWua = profNow.miniWua;
+        }
+        if (allSec && notEmpty(formMiniWua)) p.put("x-mini-wua", formMiniWua);
         String formSgext = sign.get("x-sgext");
-        if (notEmpty(formSgext)) p.put("x-sgext", formSgext);
+        if (!notEmpty(formSgext) && profNow != null && notEmpty(profNow.sgext)) {
+            formSgext = profNow.sgext;
+        }
+        if (allSec && notEmpty(formSgext)) p.put("x-sgext", formSgext);
+        String formWua = sign.get("wua");
         String formGst = sign.get("x-gst");
-        if (notEmpty(formGst)) p.put("x-gst", formGst);
+        if (!notEmpty(formGst) && profNow != null && notEmpty(profNow.xgst)) formGst = profNow.xgst;
+        if (!notEmpty(formWua) && profNow != null && notEmpty(profNow.wua)) formWua = profNow.wua;
+        if (!notEmpty(formWua)) formWua = lastWua.get();
+        log.debug("sign keys={} wuaLen={} gstLen={}", sign.keySet(),
+                formWua == null ? 0 : formWua.length(), formGst == null ? 0 : formGst.length());
+        if (!notEmpty(formGst)) formGst = formWua; // 无 x-gst 时用同一当次 WUA 兜底
+        if (allSec && notEmpty(formGst)) p.put("x-gst", formGst);
+        if (allSec && notEmpty(formWua)) p.put("wua", formWua);
 
         // header：协议门槛 m-* + app 四头 + 设备指纹，同样对齐搜索请求的已验证形态
         String traceId = formTraceId;
@@ -893,7 +929,7 @@ public class LoginService {
         h.put("Accept", "application/json");
         h.put("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
         // 网关协议门槛要求 m-pv/m-appkey/m-sign/m-t 四个头，缺一即 PROTOVER/PROTOPARAM_MISSED。
-        h.put("m-pv", effPv);
+        h.put("m-pv", notEmpty(p.get("pv")) ? p.get("pv") : "8.1.0");
         h.put("m-appkey", effAppKey);
         h.put("m-sign", xSign);
         h.put("m-t", String.valueOf(t));
@@ -908,6 +944,11 @@ public class LoginService {
         h.put("x-ttid", p.get("ttid"));
         h.put("x-utdid", p.get("utdid"));
         h.put("x-devid", p.get("deviceId"));
+        h.put("x-appkey", effAppKey);
+        // x-pv header 实测会触发 ILEGAL_SIGN；form pv 照常发送。
+        h.put("x-nettype", effNetType);
+        h.put("x-uid", p.get("uid"));
+        h.put("x-extdata", effExtdata);
         h.put("umt", p.get("umt"));
         // MTOPWrapper.post(): additionalHeaders.put("login_sdk_version",
         // AppInfo.getSdkVersion().replace("android_", ""))
@@ -918,21 +959,52 @@ public class LoginService {
         h.put("nq", effNq);
         // 真机 sign_by_mtop 返回的是 form 语义 `sign`，网络层再映射为 x-sign 头。
         if (notEmpty(xSign)) h.put("x-sign", xSign);
+        String signWua = sign.get("wua");
+        if (!notEmpty(signWua) && profNow != null && notEmpty(profNow.wua)) signWua = profNow.wua;
+        if (!notEmpty(signWua)) signWua = lastWua.get();
+        if (allSec && notEmpty(signWua)) h.put("wua", signWua);
+        String signGst = sign.get("x-gst");
+        if (!notEmpty(signGst) && profNow != null && notEmpty(profNow.xgst)) signGst = profNow.xgst;
+        if (!notEmpty(signGst)) signGst = signWua;
+        if (allSec && notEmpty(signGst)) h.put("x-gst", signGst);
         for (Map.Entry<String, String> e : sign.entrySet()) {
-            if (e.getKey().startsWith("x-")) h.put(e.getKey(), e.getValue());
+            String k = e.getKey();
+            boolean async = k.startsWith("x-gst") || k.startsWith("x-sgext") || k.startsWith("x-mini-wua");
+            if (!k.startsWith("x-") || (!allSec && async)) continue;
+            // 真机登录链路实证：x-mini-wua 只作为 form 字段；再发同名 header 会被
+            // 网关按另一份值校验并判 ILEGAL_SIGN（对 rpc/unidbg 后端都成立）。
+            if ("x-mini-wua".equals(k) && p.containsKey("x-mini-wua")) continue;
+            String v = e.getValue();
+            if (!notEmpty(v) && profNow != null) {
+                if ("x-sgext".equals(k)) v = profNow.sgext;
+                if ("x-mini-wua".equals(k)) v = profNow.miniWua;
+            }
+            h.put(k, v);
         }
         // 动态安全字段只使用当次签名结果；历史 profile 不覆盖 header，避免与 form 不一致。
         // unidbg 全零 x-umt 用配置真机值兜底（真实客户端不会是全零）
         if (h.containsKey("x-umt") && h.get("x-umt").matches("0+") && effUmt != null && !effUmt.isEmpty()) {
             h.put("x-umt", effUmt);
         }
-        // 真机同源：x-umt 头与 form umt 必须一致（config 模式）
-        if ("config".equalsIgnoreCase(xUmtSource) && effUmt != null && !effUmt.isEmpty()) {
+        // 真机同源：x-umt 头与 form umt 必须一致（config 模式且签名未带 x-umt）
+        if (!"rpc".equals(signerRouter.backendName(signBackend))
+                && !h.containsKey("x-umt")
+                && "config".equalsIgnoreCase(xUmtSource) && effUmt != null && !effUmt.isEmpty()) {
             h.put("x-umt", effUmt);
         }
         // 复用登录态：Cookie/sid 必须同时进入签名上下文和实际请求。
         if (notEmpty(sessionCookie)) h.put("Cookie", sessionCookie);
-        if (notEmpty(sessionSid)) h.put("x-sid", sessionSid);
+        h.put("x-sid", sessionSid == null ? "" : sessionSid);
+
+        if (log.isInfoEnabled()) {
+            log.info("[LOGIN-DBG] t={} dataLen={} signSrc={} signKeys={} sgextSign={} sgextForm={} sgextHdr={}"
+                            + " miniSign={} miniForm={} miniHdr={} umtSign={} umtForm={} umtHdr={}",
+                    t, data == null ? -1 : data.length(), sign.get("_source"), sign.keySet(),
+                    len(sign.get("x-sgext")), len(p.get("x-sgext")), len(h.get("x-sgext")),
+                    len(sign.get("x-mini-wua")), len(p.get("x-mini-wua")), len(h.get("x-mini-wua")),
+                    len(sign.get("x-umt")), len(p.get("umt")), len(h.get("x-umt")));
+            log.info("[LOGIN-DATA] {}", data);
+        }
 
         HttpURLConnection conn = null;
         try {
@@ -1137,6 +1209,7 @@ public class LoginService {
         if (s == null) return "";
         return s.length() > 24 ? s.substring(0, 24) + "..." : s;
     }
+    private static int len(String s) { return s == null ? -1 : s.length(); }
     private static String traceId() {
         byte[] b = new byte[6];
         new Random().nextBytes(b);

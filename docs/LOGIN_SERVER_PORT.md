@@ -1,5 +1,8 @@
 # 将 App 登录流程迁移到服务端：执行状态与边界
 
+> 记录日期：2026-12-03　|　状态：执行记录
+> 一句话结论：登录业务逻辑可重写到服务端，真机原生栈扫码登录与图搜已验收；原生图搜最新实现见 `IMAGE_SEARCH_NATIVE.md`。
+
 ## 是否可行
 
 **可以把已确认的登录业务逻辑重写到服务端，但不能把反编译后的整个 App 登录目录原样复制到 SpringBoot 就运行。**
@@ -124,7 +127,7 @@ git diff --check
 手工 HTTP 登录 form 仍被 `ILEGEL_SIGN` 拒绝；对比真机 `buildParams` 后确认不是字段或身份问题。改为在真机 App 进程内用其原生 Mtop 栈发送（bridge `/api/search/native`）：
 
 ```text
-login.transport=native
+login.transport=auto
 sign.rpc.native-search-url=http://127.0.0.1:9191/api/search/native
 login.sign-backend=rpc
 ```
@@ -140,6 +143,69 @@ login.sign-backend=rpc
 因此登录主链已从“签名不过”变成“可真实发码/出二维码/扫码登录并出图搜商品”；手工 HTTP 路径仍因 `SESSION_EXPIRED` 未打通，保留为无桥接回退。
 
 设备身份已从散落的 `mtop.*` 默认值迁到 `config/simulated-device.json` / `.properties`，默认是新生成的 Samsung SM-S9280；轮换方式见 [DEVICE_PROFILE.md](DEVICE_PROFILE.md)。原生 transport 下请求仍由 App 进程发出。
+
+## 2026-12-04 纯服务端登录推进（无桥接）
+
+图搜已可完全纯服务端（unidbg 签名被网关接受，仅缺登录 Cookie）。登录的 SG 初始化进一步补齐：
+
+- `TaobaoJni` 增加 Display/DisplayMetrics/Window/SensorManager/MotionEvent、Build 动态画像、权限、PackageInfo 字段等；
+- 开启 `-Dsg.jni.missing=true` 统计后，10103 初始化期的 **JNI missing 已为 0**；
+- `70102` 参数顺序按插件反编译复原（appkey/data/useWua/env/api/page/authCode/signKey/miniWua/requestId/bizId/flag）；
+- 增加 70103、20102 类型探测、70201 探测和 WUA/`xgst` 快照回退；
+- WUA 已能稳定生成（133/157 长度），但 `70102` 仍只返回 4 头 + `wua`，**第五头 `x-gst` 尚未产出**，登录仍为 `FAIL_SYS_ILEGEL_SIGN`。
+
+结论：纯服务端短信/扫码登录还差 `x-gst`。它是 SG 初始化完整度的产物，不是可由 WUA 替代的普通字段。当前服务端已支持 `profile.xgst` / `profile.wua` 快照回退：把一次真机 70102 的 `x-gst`、`wua` 写入设备画像后，可完全不启桥接重放登录。
+
+### 2026-12-04 真机对照修正
+
+真机 `/api/sign` 对 `prelogininfo` 的 70102 结果实际只有
+`x-sign / x-mini-wua / x-sgext / x-umt`，**没有 x-gst**；所以 x-gst 不是登录必需字段。
+但真机拍立淘请求的 70102 会返回 `x-gst`（72 字符 base64），说明它由完整采集触发。
+
+真正差异在 SG 采集完整度：
+
+```text
+真机:   x-sgext=976  x-mini-wua=293
+unidbg: x-sgext=380  x-mini-wua=101
+```
+
+真机 x-sgext 解码 732B、高熵；unidbg 解码 282B、含大量重复段。说明设备面仍未采集全。
+已尝试：
+
+- 补齐全部 10103 JNI 事件，`sg.jni.missing` 计数为 0；
+- 补全 DeviceInfoCapturerFull 0–36 命令号返回值；
+- 从真机同步 `app_SGLib`（56 个状态文件）并用 `-Dsg.rootfs=true` 挂载；
+- 补 Display/Sensor/Package 等。
+
+结果：unidbg 的 70102 现在能返回 `x-gst`（24 字符），WUA 也可产出，但 x-sign 仍被登录网关判 `ILEGEL_SIGN`。下一步应继续解码 x-sgext/x-gst 的字段来源，直到 unidbg 的 sgext 长度和熵接近真机。
+
+### 2026-12-04 进一步排除
+
+- 真机同一 API 连续三次 sgext 长度在 944–1036 间波动，说明内容含会话/随机段，不是固定模板。
+- 把 `DeviceInfoCapturerFull` 0–36 命令全部填充为 200 字符后，unidbg sgext 仍固定 420，证明该适配器返回值**不进入** x-sgext。
+- `getInstalledPackages` 返回 200 条并在 List 迭代链补全后，sgext 仍 420，且该 JNI 在 70102 路径中**根本没被调用**。
+- 补 `/system/build.prop` 映射、70603 直接注入 100 条 SensorEvent，sgext 仍 420。
+- 同步 app_SGLib + `-Dsg.rootfs=true` 后，unidbg 能产出 x-gst（24 字符），但内容格式与真机 base64 不同。
+
+因此 x-sgext 的主体来自 **SG native 内部采集**，不是 Java `DeviceInfoCapturer`/PackageManager。下一步要在真机上 hook 70102 期间的嵌套 native 子命令和内存写入，找出真正被编码的字段；详细二进制对比与追踪方案见 [XSGEXT_ANALYSIS.md](XSGEXT_ANALYSIS.md)。
+
+### 2026-12-04 二进制格式与登录对照
+
+- sgext 序列化已还原：`0x24` magic + 字段数 + 16B nonce + 从 byte 31 起用 `(b2^0x23,b3^0x31)` 双字节 XOR 的记录表；工具 `tools/decode_sgext.py`。
+- 70102 的 JNI 追踪只有 `getPackageName/getFilesDir/ClassLoader`，其余全部读 native 缓存，证实补 Java DeviceInfo 无效。
+- `UserTrackUFWrapper` 每 30 秒把上一次四头经 `10503/ut-uf-factors` 写入本地 KV；unidbg 已能写入但 70102 sgext 不变。
+- **原生传输 `POST /api/login/send-code` 已成功下发短信**（`login.transport=native`）。
+- 补齐原生 70102 重签（`useWua=false`）和请求形态后，**纯 HTTP rpc 路径已从 `ILEGEL_SIGN` 进入 `USER_VALIDATE`（419）**，签名层通过。
+- 同样修正请求形态后，**纯服务端 unidbg 路径也从 `ILEGEL_SIGN` 进入 `USER_VALIDATE`（419）**；`x-sgext` 仍是 420，但已不再影响签名校验。
+- 关键修正：
+  1. `x-mini-wua` 只放 form，不发 HTTP header；
+  2. 不发 `x-pv` header；
+  3. profile 快照不再覆盖当次 `x-sgext`/`x-mini-wua`；
+  4. 登录 appKey 固定 `21646297`，`m-pv` 跟随 form `pv`；
+  5. `loginInfo` 身份与 Mtop 头身份分离（登录 SDK utdid/deviceId/umid/apdId）。
+- 仍未通过的是 unidbg 签名路径；其 sgext 缺网络字段（MAC/IP/DNS），需继续补 native 采集。
+
+真机 native 流程本轮已实测：prelogin `SUCCESS`、QR `SUCCESS`、登录态图搜返回真实商品。
 
 四分支各自的在线验收条件：
 

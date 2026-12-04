@@ -1662,7 +1662,7 @@ AMDC 10401 → SecException(0x260=608) → null
   `/amdc/mobileDispatch`、响应 secData 解密；SG 签名不可用时诚实返回
   `SIGN_UNAVAILABLE`（不伪造签名）。`amdc.enabled` 默认 false。
 - `AmdcController`（新）：`POST /api/amdc/dispatch` 观测端点。
-- 探针：`UmidChainProbe`（22301/22302/10401 全链路实测）。
+- 探针：`UmidChainProbe`（22301/22302/10401 全链路实测；该一次性探针已在 2026-12-03 清理中删除，结论保留）。
 
 ### 35.4 结论与边界
 
@@ -1891,6 +1891,8 @@ ghidra/ida `not_configured`。上述配置写入 `~/.workbuddy/mcp.json` 后，
   ```
   batch 模式下 2 秒即监听 13337，37 工具、1831 函数就绪。
 - 用隔离副本 `tools/ida_work/sg_target.so` 启动，避开 resources 下 SO 的残留 idb 锁。
+  （历史操作：该隔离副本已在 2026-12-03 清理中删除；如需复现，从
+  `src/main/resources/native/arm64-v8a/libsgmainso-6.8.261102.so` 自行复制。）
 
 ### 40.2 native 侧直接证据：字符串全运行时混淆
 

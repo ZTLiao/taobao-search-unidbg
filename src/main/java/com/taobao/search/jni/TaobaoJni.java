@@ -16,6 +16,9 @@ import com.github.unidbg.linux.android.dvm.wrapper.DvmLong;
  */
 public class TaobaoJni extends AbstractJni {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(TaobaoJni.class);
+
     public static final String PROCESS_NAME = "com.taobao.taobao";
     public static final String APK_PATH = "native/com.taobao.taobao.apk";
 
@@ -27,6 +30,61 @@ public class TaobaoJni extends AbstractJni {
     private static volatile String devicePackage = PROCESS_NAME;
     private static volatile String deviceVersion = "";
     private static volatile String deviceAndroidId = "";
+    private static volatile String buildManufacturer = "samsung";
+    private static volatile String buildBrand = "samsung";
+    private static volatile String buildModel = "SM-S9280";
+    private static volatile String buildDevice = "SM-S9280";
+    private static volatile String buildProduct = "SM-S9280";
+    private static volatile String buildOs = "14";
+    private static volatile int buildSdk = 34;
+    private static volatile String buildFingerprint =
+            "samsung/SM-S9280/SM-S9280:14/UP1A.231005.007/S9280ZCS3BXK2:user/release-keys";
+    private static volatile com.github.unidbg.AndroidEmulator emulator;
+    private static volatile DvmObject<?> sensorListener;
+
+    public static void setEmulator(com.github.unidbg.AndroidEmulator emu) {
+        emulator = emu;
+    }
+
+    /** 给 SG 传感器采集线程回调一条假事件，避免 x-gst 因无事件而不产出。 */
+    private static void dispatchSensorEvent() {
+        final DvmObject<?> listener = sensorListener;
+        if (listener == null || emulator == null) return;
+        try {
+            DvmClass eventCls = listener.getObjectType().vm.resolveClass("android/hardware/SensorEvent");
+            DvmClass sensorCls = listener.getObjectType().vm.resolveClass("android/hardware/Sensor");
+            DvmObject<?> sensor = sensorCls.newObject(1);
+            log.debug("SENSOR dispatch listener={}", listener.getObjectType().getName());
+            for (int i = 0; i < 100; i++) {
+                java.util.Map<String, Object> m = new java.util.HashMap<String, Object>();
+                m.put("timestamp", System.nanoTime());
+                m.put("accuracy", 3);
+                m.put("sensor", sensor);
+                DvmObject<?> event = eventCls.newObject(m);
+                listener.callJniMethodObject(emulator,
+                        "onSensorChanged(Landroid/hardware/SensorEvent;)V", event);
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    /** 设备画像同步：让 SG 采集到的 Build 与请求配置一致，避免旧 Xiaomi 常量混用。 */
+    public static void configureProfile(String brand, String model, String osVersion, String fingerprint) {
+        if (brand != null && !brand.isEmpty()) {
+            buildManufacturer = brand;
+            buildBrand = brand;
+        }
+        if (model != null && !model.isEmpty()) {
+            buildModel = model;
+            buildDevice = model;
+            buildProduct = model;
+        }
+        if (osVersion != null && !osVersion.isEmpty()) {
+            buildOs = osVersion;
+            try { buildSdk = Integer.parseInt(osVersion) + 20; } catch (Exception ignore) { }
+        }
+        if (fingerprint != null && !fingerprint.isEmpty()) buildFingerprint = fingerprint;
+    }
 
     /** 由 SecurityGuardEngine 在每次 70102 前用当前 SignContext 同源设备态刷新。 */
     public static void configureDevice(String utdid, String pkgName, String version, String androidId) {
@@ -41,22 +99,66 @@ public class TaobaoJni extends AbstractJni {
      * classes.dex jadx 反编译 DeviceInfoCapturer.java / C0113 / C0114 / C0119 / C0120）。
      */
     private static String deviceInfoString(int cmd) {
+        if (Boolean.getBoolean("sg.trace.deviceinfo")) {
+            System.out.println("[DEVINFO_STR] cmd=" + cmd);
+        }
+        if (Boolean.getBoolean("sg.pad.deviceinfo") && cmd >= 0 && cmd <= 36) {
+            return "X".repeat(200);
+        }
         switch (cmd) {
-            case 0:    return "1";              // hasSystemFeature("android.hardware.wifi")
-            case 121:  return "";               // C0113.m359() -> 昵称(SP key_nick)，未登录为空
-            case 122:  return devicePackage;    // C0119.m375() -> context.getPackageName()
-            case 123:  return deviceVersion;    // C0119.m374() -> PackageInfo.versionName
-            case 126:  return "";               // C0113.m360(64) -> 昵称_64，未登录为空
-            case 130:  return deviceAndroidId;  // C0114.m363() -> Settings.Secure.android_id
-            case 135:  return deviceUtdid;      // C0120.m378() -> UTDevice.getUtdid(context)
-            case 146:  return "0";              // C0114.m365() -> 可用存储字节
-            case 147:  return "";               // C0113.m352() -> SecurityGuardManager.getGlobalUserData()
+            case 0:    return "1";
+            case 1:    return "1";
+            case 2:    return devicePackage;
+            case 3:    return deviceVersion;
+            case 4:    return "release-keys";
+            case 5:    return deviceUtdid;
+            case 6:    return "1";
+            case 8:    return deviceAndroidId;
+            case 9:    return "1";
+            case 10:   return buildModel;
+            case 11:   return buildBrand;
+            case 12:   return buildModel;
+            case 13:   return buildOs;
+            case 14:   return "1080x2400";
+            case 15:   return "420";
+            case 16:   return "1";
+            case 17:   return "google";
+            case 18:   return "qcom";
+            case 19:   return "arm64-v8a";
+            case 20:   return "zh_CN";
+            case 21:   return "CN";
+            case 22:   return "WIFI";
+            case 23:   return "1";
+            case 24:   return "0";
+            case 26:   return "1";
+            case 29:   return deviceUtdid;
+            case 36:   return devicePackage;
+            case 121:  return "";
+            case 122:  return devicePackage;
+            case 123:  return deviceVersion;
+            case 126:  return "";
+            case 130:  return deviceAndroidId;
+            case 135:  return deviceUtdid;
+            case 146:  return "0";
+            case 147:  return "";
             default:   return "";
         }
     }
 
     private static final String DEVICE_INFO_SIG =
             "com/taobao/wireless/security/adapter/datacollection/DeviceInfoCapturer->doCommandForString(I)Ljava/lang/String;";
+
+    private static <T> T traceMissing(String signature, T value) {
+        if (Boolean.getBoolean("sg.jni.missing")) log.info("MISS {}", signature);
+        return value;
+    }
+
+    /** 探针：只在实际调用前后打开，避免全量日志淹没。 */
+    public static volatile boolean traceJni = false;
+
+    private static void traceCall(String signature) {
+        if (traceJni) System.out.println("[JNI] " + signature);
+    }
 
     @Override
     public DvmObject<?> newObjectV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
@@ -75,8 +177,14 @@ public class TaobaoJni extends AbstractJni {
             case "java/util/HashMap-><init>(I)V":
                 // 70102 结果容器：value 持有真实 Map，后续 put/最终返回都走该对象
                 return vm.resolveClass("java/util/HashMap").newObject(new java.util.LinkedHashMap<String, Object>());
+            case "com/alibaba/wireless/security/middletierplugin/open/sensor/SensorEventWrapper-><init>()V":
+                return vm.resolveClass(
+                        "com/alibaba/wireless/security/middletierplugin/open/sensor/SensorEventWrapper")
+                        .newObject(null);
+            case "android/view/MotionEvent-><init>()V":
+                return vm.resolveClass("android/view/MotionEvent").newObject(null);
             default:
-                return super.newObjectV(vm, dvmClass, signature, vaList);
+                return traceMissing(signature, super.newObjectV(vm, dvmClass, signature, vaList));
         }
     }
 
@@ -95,8 +203,14 @@ public class TaobaoJni extends AbstractJni {
             case "java/util/HashMap-><init>(I)V":
                 // 70102 结果容器：value 持有真实 Map，后续 put/最终返回都走该对象
                 return vm.resolveClass("java/util/HashMap").newObject(new java.util.LinkedHashMap<String, Object>());
+            case "com/alibaba/wireless/security/middletierplugin/open/sensor/SensorEventWrapper-><init>()V":
+                return vm.resolveClass(
+                        "com/alibaba/wireless/security/middletierplugin/open/sensor/SensorEventWrapper")
+                        .newObject(null);
+            case "android/view/MotionEvent-><init>()V":
+                return vm.resolveClass("android/view/MotionEvent").newObject(null);
             default:
-                return super.newObject(vm, dvmClass, signature, varArg);
+                return traceMissing(signature, super.newObject(vm, dvmClass, signature, varArg));
         }
     }
 
@@ -118,9 +232,9 @@ public class TaobaoJni extends AbstractJni {
                 // SDK 内部加载版本号（对齐 6.8.261102 的 010102 分发码）
                 return 10102;
             case "android/os/Build$VERSION->SDK_INT:I":
-                return 33; // Android 13，与 UA(Android;13) / 10101 init 参数 "13" / VERSION.RELEASE 对齐
+                return buildSdk;
             default:
-                return super.getStaticIntField(vm, dvmClass, signature);
+                return traceMissing(signature, super.getStaticIntField(vm, dvmClass, signature));
         }
     }
 
@@ -130,24 +244,24 @@ public class TaobaoJni extends AbstractJni {
             case "com/alibaba/wireless/security/mainplugin/SecurityGuardMainPlugin->sLoadVersion:I":
                 return DvmInteger.valueOf(vm, 10102);
             case "android/os/Build$VERSION->SDK_INT:I":
-                return DvmInteger.valueOf(vm, 33);
-            // ===== Build 设备指纹：补齐后 SG 采集到完整量产机画像，不再是空/unknown =====
+                return DvmInteger.valueOf(vm, buildSdk);
+            // ===== Build 设备指纹：与模拟画像同源 =====
             case "android/os/Build->MANUFACTURER:Ljava/lang/String;":
-                return new StringObject(vm, BUILD_MANUFACTURER);
+                return new StringObject(vm, buildManufacturer);
             case "android/os/Build->BRAND:Ljava/lang/String;":
-                return new StringObject(vm, BUILD_BRAND);
+                return new StringObject(vm, buildBrand);
             case "android/os/Build->MODEL:Ljava/lang/String;":
-                return new StringObject(vm, BUILD_MODEL);
+                return new StringObject(vm, buildModel);
             case "android/os/Build->DEVICE:Ljava/lang/String;":
-                return new StringObject(vm, BUILD_DEVICE);
+                return new StringObject(vm, buildDevice);
             case "android/os/Build->PRODUCT:Ljava/lang/String;":
-                return new StringObject(vm, BUILD_PRODUCT);
+                return new StringObject(vm, buildProduct);
             case "android/os/Build->BOARD:Ljava/lang/String;":
                 return new StringObject(vm, BUILD_BOARD);
             case "android/os/Build->HARDWARE:Ljava/lang/String;":
                 return new StringObject(vm, BUILD_HARDWARE);
             case "android/os/Build->FINGERPRINT:Ljava/lang/String;":
-                return new StringObject(vm, BUILD_FINGERPRINT);
+                return new StringObject(vm, buildFingerprint);
             case "android/os/Build->ID:Ljava/lang/String;":
                 return new StringObject(vm, BUILD_ID);
             case "android/os/Build->DISPLAY:Ljava/lang/String;":
@@ -155,16 +269,23 @@ public class TaobaoJni extends AbstractJni {
             case "android/os/Build->SERIAL:Ljava/lang/String;":
                 return new StringObject(vm, "unknown");
             case "android/os/Build$VERSION->RELEASE:Ljava/lang/String;":
-                return new StringObject(vm, "13");
+                return new StringObject(vm, buildOs);
             case "android/os/Build$VERSION->INCREMENTAL:Ljava/lang/String;":
                 return new StringObject(vm, "V14.0.5.0.TKQCNXM");
             default:
-                return super.getStaticObjectField(vm, dvmClass, signature);
+                return traceMissing(signature, super.getStaticObjectField(vm, dvmClass, signature));
         }
     }
 
     @Override
     public DvmObject callStaticObjectMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
+        if (signature.contains("edgecomputing/ProxyUtil->getProxyInstance")) {
+            DvmObject<?> a0 = varArg.getObjectArg(0);
+            String cn = a0 == null ? "" : String.valueOf(a0.getValue());
+            System.out.println("[PROXY] " + cn);
+            return cn.isEmpty() ? vm.resolveClass("java/lang/Object").newObject(null)
+                    : vm.resolveClass(cn).newObject(null);
+        }
         // 插件类加载器
         if (signature.contains("Plugin->getPluginClassLoader()Ljava/lang/ClassLoader;")
                 || signature.contains("Plugin->getMainPluginClassLoader()Ljava/lang/ClassLoader;")) {
@@ -178,6 +299,9 @@ public class TaobaoJni extends AbstractJni {
                 || signature.contains("->getInstance()"))) {
             String cls = signature.substring(0, idx);
             return vm.resolveClass(cls).newObject(null);
+        }
+        if (signature.startsWith("android/view/MotionEvent->obtain")) {
+            return vm.resolveClass("android/view/MotionEvent").newObject(null);
         }
         if ("java/lang/Thread->currentThread()Ljava/lang/Thread;".equals(signature)) {
             return vm.resolveClass("java/lang/Thread").newObject(Thread.currentThread());
@@ -223,11 +347,18 @@ public class TaobaoJni extends AbstractJni {
             }
             return new StringObject(vm, v);
         }
-        return super.callStaticObjectMethod(vm, dvmClass, signature, varArg);
+        return traceMissing(signature, super.callStaticObjectMethod(vm, dvmClass, signature, varArg));
     }
 
     @Override
     public DvmObject callStaticObjectMethodV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
+        if (signature.contains("edgecomputing/ProxyUtil->getProxyInstance")) {
+            DvmObject<?> a0 = vaList.getObjectArg(0);
+            String cn = a0 == null ? "" : String.valueOf(a0.getValue());
+            System.out.println("[PROXY] " + cn);
+            return cn.isEmpty() ? vm.resolveClass("java/lang/Object").newObject(null)
+                    : vm.resolveClass(cn).newObject(null);
+        }
         switch (signature) {
             case "java/lang/Thread->currentThread()Ljava/lang/Thread;":
                 return vm.resolveClass("java/lang/Thread").newObject(Thread.currentThread());
@@ -258,7 +389,7 @@ public class TaobaoJni extends AbstractJni {
                     }
                     return new StringObject(vm, v);
                 }
-                return super.callStaticObjectMethodV(vm, dvmClass, signature, vaList);
+                return traceMissing(signature, super.callStaticObjectMethodV(vm, dvmClass, signature, vaList));
         }
     }
 
@@ -295,13 +426,21 @@ public class TaobaoJni extends AbstractJni {
             }
             return true;
         }
-        return super.callStaticBooleanMethod(vm, dvmClass, signature, varArg);
+        return traceMissing(signature, super.callStaticBooleanMethod(vm, dvmClass, signature, varArg));
     }
 
     @Override
     public boolean callStaticBooleanMethodV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false;
+        }
+        if (signature.contains("checkSelfPermission") || signature.contains("checkCallingOrSelfPermission")) {
+            return true;
+        }
+        if (signature.startsWith("android/hardware/SensorManager->registerListener")) {
+            sensorListener = vaList.getObjectArg(0);
+            dispatchSensorEvent();
+            return true;
         }
         if ("com/taobao/wireless/security/adapter/common/SPUtility2->saveToSPUnified(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Z".equals(signature)) {
             DvmObject<?> k = vaList.getObjectArg(1), v = vaList.getObjectArg(2);
@@ -310,13 +449,25 @@ public class TaobaoJni extends AbstractJni {
             }
             return true;
         }
-        return super.callStaticBooleanMethodV(vm, dvmClass, signature, vaList);
+        return traceMissing(signature, super.callStaticBooleanMethodV(vm, dvmClass, signature, vaList));
     }
 
     @Override
     public boolean callBooleanMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false;
+        }
+        if (signature.contains("checkSelfPermission") || signature.contains("checkCallingOrSelfPermission")) {
+            return true;
+        }
+        if ("java/lang/Boolean->booleanValue()Z".equals(signature)) {
+            Object v = dvmObject.getValue();
+            return v instanceof Boolean && (Boolean) v;
+        }
+        if (signature.startsWith("android/hardware/SensorManager->registerListener")) {
+            sensorListener = varArg.getObjectArg(0);
+            dispatchSensorEvent();
+            return true;
         }
         if ("java/util/Iterator->hasNext()Z".equals(signature)) {
             Object it = dvmObject.getValue();
@@ -329,7 +480,7 @@ public class TaobaoJni extends AbstractJni {
             String key = k == null ? "" : String.valueOf(((DvmObject) k).getValue());
             return mapObj instanceof java.util.Map && ((java.util.Map<?, ?>) mapObj).containsKey(key);
         }
-        return super.callBooleanMethod(vm, dvmObject, signature, varArg);
+        return traceMissing(signature, super.callBooleanMethod(vm, dvmObject, signature, varArg));
     }
 
     @Override
@@ -337,7 +488,19 @@ public class TaobaoJni extends AbstractJni {
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false;
         }
-        return super.callBooleanMethodV(vm, dvmObject, signature, vaList);
+        if (signature.contains("checkSelfPermission") || signature.contains("checkCallingOrSelfPermission")) {
+            return true;
+        }
+        if ("java/lang/Boolean->booleanValue()Z".equals(signature)) {
+            Object v = dvmObject.getValue();
+            return v instanceof Boolean && (Boolean) v;
+        }
+        if (signature.startsWith("android/hardware/SensorManager->registerListener")) {
+            sensorListener = vaList.getObjectArg(0);
+            dispatchSensorEvent();
+            return true;
+        }
+        return traceMissing(signature, super.callBooleanMethodV(vm, dvmObject, signature, vaList));
     }
 
     /** void 回调通用兜底：插件通知类方法直接吞掉 */
@@ -345,30 +508,43 @@ public class TaobaoJni extends AbstractJni {
         return sig.startsWith("com/alibaba/wireless/security/mainplugin/SecurityGuardMainPlugin->")
                 || sig.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")
                 || sig.startsWith("com/alibaba/wireless/security/framework/SGApmMonitorManager->")
-                || sig.startsWith("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->");
+                || sig.startsWith("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->")
+                || sig.startsWith("com/taobao/android/tbreakpad/")
+                || sig.startsWith("android/view/Window->setCallback")
+                || sig.startsWith("android/view/Display->getMetrics")
+                || sig.startsWith("android/view/Display->getRealMetrics")
+                || sig.startsWith("android/hardware/SensorManager->unregisterListener")
+                || sig.startsWith("com/taobao/dp/util/CallbackHelper->onUpdated")
+                || sig.startsWith("com/alibaba/wireless/security/securitybody/ApmSecurityBodyPluginAdapter->monitor")
+                || sig.startsWith("com/alibaba/one/android/inner/UserTrackBridge->")
+                || sig.startsWith("com/alibaba/wireless/security/framework/utils/UserTrackMethodJniBridge->");
     }
 
     @Override
     public void callStaticVoidMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
         if (isNotifyLike(signature)) return;
+        traceMissing(signature, null);
         super.callStaticVoidMethod(vm, dvmClass, signature, varArg);
     }
 
     @Override
     public void callStaticVoidMethodV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
         if (isNotifyLike(signature)) return;
+        traceMissing(signature, null);
         super.callStaticVoidMethodV(vm, dvmClass, signature, vaList);
     }
 
     @Override
     public void callVoidMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
         if (isNotifyLike(signature)) return;
+        traceMissing(signature, null);
         super.callVoidMethod(vm, dvmObject, signature, varArg);
     }
 
     @Override
     public void callVoidMethodV(BaseVM vm, DvmObject dvmObject, String signature, VaList vaList) {
         if (isNotifyLike(signature)) return;
+        traceMissing(signature, null);
         super.callVoidMethodV(vm, dvmObject, signature, vaList);
     }
 
@@ -377,13 +553,24 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public int callIntMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
+        traceCall(signature);
         if ("java/util/Map->size()I".equals(signature)
                 || "java/util/HashMap->size()I".equals(signature)
-                || "java/util/Set->size()I".equals(signature)) {
+                || "java/util/Set->size()I".equals(signature)
+                || "java/util/List->size()I".equals(signature)
+                || "java/util/ArrayList->size()I".equals(signature)) {
             Object v = dvmObject.getValue();
             if (v instanceof java.util.Map) return ((java.util.Map<?, ?>) v).size();
             if (v instanceof java.util.Collection) return ((java.util.Collection<?>) v).size();
             return 0;
+        }
+        if ("android/hardware/Sensor->getType()I".equals(signature)) {
+            Object v = dvmObject.getValue();
+            return v instanceof Number ? ((Number) v).intValue() : 1;
+        }
+        if ("java/lang/Integer->intValue()I".equals(signature)) {
+            Object v = dvmObject.getValue();
+            return v instanceof Number ? ((Number) v).intValue() : 0;
         }
         if ("java/lang/StackTraceElement->getLineNumber()I".equals(signature)) {
             return 0;
@@ -391,15 +578,24 @@ public class TaobaoJni extends AbstractJni {
         if (signature.startsWith("com/taobao/wireless/security/adapter/datacollection/DeviceInfoCapturer->doCommandForInt")) {
             return 0;
         }
-        return super.callIntMethod(vm, dvmObject, signature, varArg);
+        return traceMissing(signature, super.callIntMethod(vm, dvmObject, signature, varArg));
     }
 
     @Override
     public int callIntMethodV(BaseVM vm, DvmObject dvmObject, String signature, VaList vaList) {
+        traceCall(signature);
+        if ("android/hardware/Sensor->getType()I".equals(signature)) {
+            Object v = dvmObject.getValue();
+            return v instanceof Number ? ((Number) v).intValue() : 1;
+        }
+        if ("java/lang/Integer->intValue()I".equals(signature)) {
+            Object v = dvmObject.getValue();
+            return v instanceof Number ? ((Number) v).intValue() : 0;
+        }
         if ("java/lang/StackTraceElement->getLineNumber()I".equals(signature)) {
             return 0;
         }
-        return super.callIntMethodV(vm, dvmObject, signature, vaList);
+        return traceMissing(signature, super.callIntMethodV(vm, dvmObject, signature, vaList));
     }
 
     @Override
@@ -427,7 +623,7 @@ public class TaobaoJni extends AbstractJni {
                     }
                     return 0;
                 }
-                return super.callStaticIntMethod(vm, dvmClass, signature, varArg);
+                return traceMissing(signature, super.callStaticIntMethod(vm, dvmClass, signature, varArg));
             }
         }
     }
@@ -449,7 +645,7 @@ public class TaobaoJni extends AbstractJni {
                     }
                     return 0;
                 }
-                return super.callStaticIntMethodV(vm, dvmClass, signature, vaList);
+                return traceMissing(signature, super.callStaticIntMethodV(vm, dvmClass, signature, vaList));
             }
         }
     }
@@ -464,6 +660,9 @@ public class TaobaoJni extends AbstractJni {
         if ("java/lang/ClassLoader->findClass(Ljava/lang/String;)Ljava/lang/Class;".equals(signature)) {
             // 参数在调用处单独取，这里只标记；实际走 overload
             return null;
+        }
+        if (signature.startsWith("android/view/MotionEvent->obtain")) {
+            return vm.resolveClass("android/view/MotionEvent").newObject(null);
         }
         if ("java/lang/Thread->currentThread()Ljava/lang/Thread;".equals(signature)) {
             return vm.resolveClass("java/lang/Thread").newObject(Thread.currentThread());
@@ -489,12 +688,24 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public DvmObject callObjectMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
+        traceCall(signature);
+        if (signature.contains("edgecomputing/ProxyUtil->getProxyInstance")) {
+            DvmObject<?> a0 = varArg.getObjectArg(0);
+            String cn = a0 == null ? "" : String.valueOf(a0.getValue());
+            System.out.println("[PROXY] " + cn);
+            return cn.isEmpty() ? vm.resolveClass("java/lang/Object").newObject(null)
+                    : vm.resolveClass(cn).newObject(null);
+        }
+        if (signature.contains("getSystemService")) log.debug("CALL_OBJ {}", signature);
         // 通用 ClassLoader 获取
         if (signature.endsWith("->getClassLoader()Ljava/lang/ClassLoader;")) {
             return vm.resolveClass("java/lang/ClassLoader").newObject(null);
         }
         if ("java/lang/ClassLoader->findClass(Ljava/lang/String;)Ljava/lang/Class;".equals(signature)) {
             return vm.resolveClass(String.valueOf(varArg.getObjectArg(0).getValue()));
+        }
+        if (signature.startsWith("android/view/MotionEvent->obtain")) {
+            return vm.resolveClass("android/view/MotionEvent").newObject(null);
         }
         if ("java/lang/Thread->currentThread()Ljava/lang/Thread;".equals(signature)) {
             return vm.resolveClass("java/lang/Thread").newObject(Thread.currentThread());
@@ -515,6 +726,74 @@ public class TaobaoJni extends AbstractJni {
             }
             if (m.startsWith("isNativeMethod()")) return DvmBoolean.valueOf(vm, false);
             if (m.startsWith("getLineNumber()")) return DvmInteger.valueOf(vm, 0);
+        }
+        if ("java/util/List->get(I)Ljava/lang/Object;".equals(signature)
+                || "java/util/ArrayList->get(I)Ljava/lang/Object;".equals(signature)) {
+            Object listObj = dvmObject.getValue();
+            if (listObj instanceof java.util.List) {
+                Object o = ((java.util.List<?>) listObj).get(varArg.getIntArg(0));
+                if (o instanceof DvmObject) return (DvmObject<?>) o;
+                return vm.resolveClass("java/lang/Object").newObject(o);
+            }
+            return null;
+        }
+        if ("java/util/List->iterator()Ljava/util/Iterator;".equals(signature)
+                || "java/util/ArrayList->iterator()Ljava/util/Iterator;".equals(signature)) {
+            Object listObj = dvmObject.getValue();
+            return vm.resolveClass("java/util/Iterator").newObject(
+                    listObj instanceof java.util.List ? ((java.util.List<?>) listObj).iterator()
+                            : new java.util.ArrayList<>().iterator());
+        }
+        if (signature.contains("->getSystemService(Ljava/lang/String;)Ljava/lang/Object;")) {
+            String svc = String.valueOf(varArg.getObjectArg(0).getValue());
+            log.debug("SYSTEM_SERVICE {}", svc);
+            if ("sensor".equals(svc)) return vm.resolveClass("android/hardware/SensorManager").newObject(null);
+            if ("window".equals(svc)) return vm.resolveClass("android/view/WindowManager").newObject(null);
+            if ("wifi".equals(svc)) return vm.resolveClass("android/net/wifi/WifiManager").newObject(null);
+            if ("phone".equals(svc)) return vm.resolveClass("android/telephony/TelephonyManager").newObject(null);
+            if ("activity".equals(svc)) return vm.resolveClass("android/app/ActivityManager").newObject(null);
+            return vm.resolveClass("java/lang/Object").newObject(null);
+        }
+        if (signature.startsWith("android/view/WindowManager->getDefaultDisplay")) {
+            return vm.resolveClass("android/view/Display").newObject(null);
+        }
+        if (signature.startsWith("android/view/Display->getMode")) {
+            return vm.resolveClass("android/view/Display$Mode").newObject(null);
+        }
+        if (signature.startsWith("android/view/Display->getSupportedModes")) {
+            return vm.resolveClass("[Landroid/view/Display$Mode;").newObject(
+                    new DvmObject[]{vm.resolveClass("android/view/Display$Mode").newObject(null)});
+        }
+        if (signature.startsWith("android/net/wifi/WifiManager->getDhcpInfo")) {
+            return vm.resolveClass("android/net/DhcpInfo").newObject(null);
+        }
+        if (signature.startsWith("android/content/pm/PackageManager->resolveActivity")) {
+            return vm.resolveClass("android/content/pm/ResolveInfo").newObject(null);
+        }
+        if (signature.startsWith("android/app/Activity->getWindow")) {
+            return vm.resolveClass("android/view/Window").newObject(null);
+        }
+        if ("android/hardware/SensorManager->getDefaultSensor(I)Landroid/hardware/Sensor;".equals(signature)
+                || "android/hardware/SensorManager->getDefaultSensor(IZ)Landroid/hardware/Sensor;".equals(signature)) {
+            return vm.resolveClass("android/hardware/Sensor").newObject(varArg.getIntArg(0));
+        }
+        if (signature.startsWith("android/view/MotionEvent->")) {
+            if (signature.contains("getDevice()")) {
+                return vm.resolveClass("android/view/InputDevice").newObject(null);
+            }
+            if (signature.contains(")F")) return vm.resolveClass("java/lang/Float").newObject(1.0f);
+            if (signature.contains(")J")) return DvmLong.valueOf(vm, System.currentTimeMillis());
+            return DvmInteger.valueOf(vm, 0);
+        }
+        if (signature.startsWith("android/view/InputDevice->")) return DvmInteger.valueOf(vm, 0x1002);
+        if (signature.startsWith("android/hardware/Sensor->")) {
+            String m = signature.substring(signature.indexOf("->") + 2);
+            if (m.startsWith("getName()") || m.startsWith("getVendor()") || m.startsWith("getStringType()")) {
+                return new StringObject(vm, "sensor");
+            }
+            if (m.contains(")F")) return vm.resolveClass("java/lang/Float").newObject(1.0f);
+            if (m.contains(")I")) return DvmInteger.valueOf(vm, 1);
+            return new StringObject(vm, "");
         }
         if (signature.startsWith("com/alibaba/wireless/security/securitybody/SecurityBodyAdapter->doAdapter")) {
             // securitybody 无感风控组件：模拟环境返回空串让主流程继续
@@ -630,8 +909,23 @@ public class TaobaoJni extends AbstractJni {
                 return new ApplicationInfo(vm);
             case "android/content/pm/PackageManager->getPackageInfo(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;":
                 return vm.resolveClass("android/content/pm/PackageInfo").newObject(null);
-            case "android/content/pm/PackageManager->getInstalledPackages(I)Ljava/util/List;":
-                return vm.resolveClass("java/util/ArrayList").newObject(new java.util.ArrayList<DvmObject>());
+            case "android/content/pm/PackageManager->getInstalledPackages(I)Ljava/util/List;": {
+                log.info("getInstalledPackages called");
+                String[] pkgs = {"com.android.chrome", "com.google.android.gms",
+                        "com.google.android.apps.maps", "com.google.android.youtube",
+                        "com.android.vending", "com.google.android.gm",
+                        "com.google.android.apps.photos", "com.google.android.calendar",
+                        "com.google.android.dialer", "com.google.android.apps.messaging",
+                        "com.tencent.mm", "com.tencent.mobileqq", "com.eg.android.AlipayGphone",
+                        "com.jingdong.app.mall", "com.xunmeng.pinduoduo", "com.sina.weibo",
+                        "com.ss.android.ugc.aweme", "com.zhiliaoapp.musically",
+                        "com.netease.cloudmusic", "com.taobao.idlefish"};
+                java.util.ArrayList<DvmObject> list = new java.util.ArrayList<>();
+                DvmClass pi = vm.resolveClass("android/content/pm/PackageInfo");
+                for (String p : pkgs) list.add(pi.newObject(p));
+                for (int i = 0; i < 180; i++) list.add(pi.newObject("com.android.app" + i));
+                return vm.resolveClass("java/util/ArrayList").newObject(list);
+            }
             case "java/io/File->getAbsolutePath()Ljava/lang/String;":
             case "java/io/File->getPath()Ljava/lang/String;":
                 return new StringObject(vm, String.valueOf(dvmObject.getValue()));
@@ -648,15 +942,93 @@ public class TaobaoJni extends AbstractJni {
             case "java/lang/ClassLoader->loadClass(Ljava/lang/String;)Ljava/lang/Class;":
                 return vm.resolveClass(String.valueOf(varArg.getObjectArg(0).getValue())).newObject(null);
             default:
-                return super.callObjectMethod(vm, dvmObject, signature, varArg);
+                return traceMissing(signature, super.callObjectMethod(vm, dvmObject, signature, varArg));
         }
     }
 
     @Override
     public DvmObject callObjectMethodV(BaseVM vm, DvmObject dvmObject, String signature, VaList vaList) {
+        traceCall(signature);
+        if (signature.contains("edgecomputing/ProxyUtil->getProxyInstance")) {
+            DvmObject<?> a0 = vaList.getObjectArg(0);
+            String cn = a0 == null ? "" : String.valueOf(a0.getValue());
+            System.out.println("[PROXY] " + cn);
+            return cn.isEmpty() ? vm.resolveClass("java/lang/Object").newObject(null)
+                    : vm.resolveClass(cn).newObject(null);
+        }
+        if (signature.contains("getSystemService")) log.debug("CALL_OBJ_V {}", signature);
         // 通用 ClassLoader 获取（V 版本）
         if (signature.endsWith("->getClassLoader()Ljava/lang/ClassLoader;")) {
             return vm.resolveClass("java/lang/ClassLoader").newObject(null);
+        }
+        if ("java/util/List->get(I)Ljava/lang/Object;".equals(signature)
+                || "java/util/ArrayList->get(I)Ljava/lang/Object;".equals(signature)) {
+            Object listObj = dvmObject.getValue();
+            if (listObj instanceof java.util.List) {
+                Object o = ((java.util.List<?>) listObj).get(vaList.getIntArg(0));
+                if (o instanceof DvmObject) return (DvmObject<?>) o;
+                return vm.resolveClass("java/lang/Object").newObject(o);
+            }
+            return null;
+        }
+        if ("java/util/List->iterator()Ljava/util/Iterator;".equals(signature)
+                || "java/util/ArrayList->iterator()Ljava/util/Iterator;".equals(signature)) {
+            Object listObj = dvmObject.getValue();
+            return vm.resolveClass("java/util/Iterator").newObject(
+                    listObj instanceof java.util.List ? ((java.util.List<?>) listObj).iterator()
+                            : new java.util.ArrayList<>().iterator());
+        }
+        if ("android/content/Context->getSystemService(Ljava/lang/String;)Ljava/lang/Object;".equals(signature)
+                || "android/content/ContextWrapper->getSystemService(Ljava/lang/String;)Ljava/lang/Object;".equals(signature)) {
+            String svc = String.valueOf(vaList.getObjectArg(0).getValue());
+            log.debug("SYSTEM_SERVICE {}", svc);
+            if ("sensor".equals(svc)) return vm.resolveClass("android/hardware/SensorManager").newObject(null);
+            if ("window".equals(svc)) return vm.resolveClass("android/view/WindowManager").newObject(null);
+            if ("wifi".equals(svc)) return vm.resolveClass("android/net/wifi/WifiManager").newObject(null);
+            if ("phone".equals(svc)) return vm.resolveClass("android/telephony/TelephonyManager").newObject(null);
+            if ("activity".equals(svc)) return vm.resolveClass("android/app/ActivityManager").newObject(null);
+            return vm.resolveClass("java/lang/Object").newObject(null);
+        }
+        if (signature.startsWith("android/view/WindowManager->getDefaultDisplay")) {
+            return vm.resolveClass("android/view/Display").newObject(null);
+        }
+        if (signature.startsWith("android/view/Display->getMode")) {
+            return vm.resolveClass("android/view/Display$Mode").newObject(null);
+        }
+        if (signature.startsWith("android/view/Display->getSupportedModes")) {
+            return vm.resolveClass("[Landroid/view/Display$Mode;").newObject(
+                    new DvmObject[]{vm.resolveClass("android/view/Display$Mode").newObject(null)});
+        }
+        if (signature.startsWith("android/net/wifi/WifiManager->getDhcpInfo")) {
+            return vm.resolveClass("android/net/DhcpInfo").newObject(null);
+        }
+        if (signature.startsWith("android/content/pm/PackageManager->resolveActivity")) {
+            return vm.resolveClass("android/content/pm/ResolveInfo").newObject(null);
+        }
+        if (signature.startsWith("android/app/Activity->getWindow")) {
+            return vm.resolveClass("android/view/Window").newObject(null);
+        }
+        if ("android/hardware/SensorManager->getDefaultSensor(I)Landroid/hardware/Sensor;".equals(signature)
+                || "android/hardware/SensorManager->getDefaultSensor(IZ)Landroid/hardware/Sensor;".equals(signature)) {
+            return vm.resolveClass("android/hardware/Sensor").newObject(vaList.getIntArg(0));
+        }
+        if (signature.startsWith("android/view/MotionEvent->")) {
+            if (signature.contains("getDevice()")) {
+                return vm.resolveClass("android/view/InputDevice").newObject(null);
+            }
+            if (signature.contains(")F")) return vm.resolveClass("java/lang/Float").newObject(1.0f);
+            if (signature.contains(")J")) return DvmLong.valueOf(vm, System.currentTimeMillis());
+            return DvmInteger.valueOf(vm, 0);
+        }
+        if (signature.startsWith("android/view/InputDevice->")) return DvmInteger.valueOf(vm, 0x1002);
+        if (signature.startsWith("android/hardware/Sensor->")) {
+            String m = signature.substring(signature.indexOf("->") + 2);
+            if (m.startsWith("getName()") || m.startsWith("getVendor()") || m.startsWith("getStringType()")) {
+                return new StringObject(vm, "sensor");
+            }
+            if (m.contains(")F")) return vm.resolveClass("java/lang/Float").newObject(1.0f);
+            if (m.contains(")I")) return DvmInteger.valueOf(vm, 1);
+            return new StringObject(vm, "");
         }
         switch (signature) {
             // Context 家族（10101 init 会顺 Context 走一圈）
@@ -690,8 +1062,23 @@ public class TaobaoJni extends AbstractJni {
             // PackageManager
             case "android/content/pm/PackageManager->getPackageInfo(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;":
                 return vm.resolveClass("android/content/pm/PackageInfo").newObject(null);
-            case "android/content/pm/PackageManager->getInstalledPackages(I)Ljava/util/List;":
-                return vm.resolveClass("java/util/ArrayList").newObject(new java.util.ArrayList<DvmObject>());
+            case "android/content/pm/PackageManager->getInstalledPackages(I)Ljava/util/List;": {
+                log.info("getInstalledPackages called");
+                String[] pkgs = {"com.android.chrome", "com.google.android.gms",
+                        "com.google.android.apps.maps", "com.google.android.youtube",
+                        "com.android.vending", "com.google.android.gm",
+                        "com.google.android.apps.photos", "com.google.android.calendar",
+                        "com.google.android.dialer", "com.google.android.apps.messaging",
+                        "com.tencent.mm", "com.tencent.mobileqq", "com.eg.android.AlipayGphone",
+                        "com.jingdong.app.mall", "com.xunmeng.pinduoduo", "com.sina.weibo",
+                        "com.ss.android.ugc.aweme", "com.zhiliaoapp.musically",
+                        "com.netease.cloudmusic", "com.taobao.idlefish"};
+                java.util.ArrayList<DvmObject> list = new java.util.ArrayList<>();
+                DvmClass pi = vm.resolveClass("android/content/pm/PackageInfo");
+                for (String p : pkgs) list.add(pi.newObject(p));
+                for (int i = 0; i < 180; i++) list.add(pi.newObject("com.android.app" + i));
+                return vm.resolveClass("java/util/ArrayList").newObject(list);
+            }
             // File
             case "java/io/File->getAbsolutePath()Ljava/lang/String;":
             case "java/io/File->getPath()Ljava/lang/String;":
@@ -729,13 +1116,74 @@ public class TaobaoJni extends AbstractJni {
             case "java/net/NetworkInterface->getHardwareAddress()[B":
                 return new ByteArray(vm, new byte[]{0, 0, 0, 0, 0, 0});
             default:
-                return super.callObjectMethodV(vm, dvmObject, signature, vaList);
+                return traceMissing(signature, super.callObjectMethodV(vm, dvmObject, signature, vaList));
         }
+    }
+
+    @Override
+    public long getLongField(BaseVM vm, DvmObject<?> dvmObject, String signature) {
+        if (signature.endsWith("SensorEventWrapper->timestamp:J")
+                || signature.endsWith("SensorEvent->timestamp:J")) {
+            Object v = dvmObject.getValue();
+            if (v instanceof java.util.Map) {
+                Object t = ((java.util.Map<?, ?>) v).get("timestamp");
+                if (t instanceof Number) return ((Number) t).longValue();
+            }
+            return System.nanoTime();
+        }
+        return traceMissing(signature, super.getLongField(vm, dvmObject, signature));
+    }
+
+    @Override
+    public int getIntField(BaseVM vm, DvmObject<?> dvmObject, String signature) {
+        if (signature.endsWith("SensorEventWrapper->accuracy:I")
+                || signature.endsWith("SensorEventWrapper->sensorType:I")
+                || signature.endsWith("SensorEvent->accuracy:I")) {
+            Object v = dvmObject.getValue();
+            if (v instanceof java.util.Map) {
+                Object t = ((java.util.Map<?, ?>) v).get(
+                        signature.endsWith("accuracy:I") ? "accuracy" : "sensorType");
+                if (t instanceof Number) return ((Number) t).intValue();
+            }
+            return 1;
+        }
+        if (signature.contains("DisplayMetrics->widthPixels")
+                || signature.contains("DisplayMetrics->heightPixels")) {
+            return 1080;
+        }
+        if (signature.contains("DisplayMetrics->densityDpi")) return 420;
+        if (signature.contains("Display$Mode->getModeId")) return 1;
+        if (signature.contains("Display$Mode->getPhysicalWidth")) return 1080;
+        if (signature.contains("Display$Mode->getPhysicalHeight")) return 2400;
+        if (signature.endsWith("DhcpInfo->gateway:I")) return 0;
+        return traceMissing(signature, super.getIntField(vm, dvmObject, signature));
+    }
+
+    @Override
+    public float getFloatField(BaseVM vm, DvmObject<?> dvmObject, String signature) {
+        if (signature.contains("DisplayMetrics->density")) return 2.75f;
+        if (signature.contains("DisplayMetrics->scaledDensity")) return 2.75f;
+        if (signature.contains("DisplayMetrics->xdpi")) return 420f;
+        if (signature.contains("DisplayMetrics->ydpi")) return 420f;
+        if (signature.contains("Display$Mode->getRefreshRate")) return 60f;
+        return traceMissing(signature, super.getFloatField(vm, dvmObject, signature));
     }
 
     @Override
     public DvmObject<?> getObjectField(BaseVM vm, DvmObject<?> dvmObject, String signature) {
         switch (signature) {
+            case "com/alibaba/wireless/security/middletierplugin/open/sensor/SensorEventWrapper->values:[F":
+                return new com.github.unidbg.linux.android.dvm.array.FloatArray(vm,
+                        new float[]{0.1f, 0.2f, 0.3f});
+            case "android/hardware/SensorEvent->values:[F":
+                return new com.github.unidbg.linux.android.dvm.array.FloatArray(vm,
+                        new float[]{0.1f, 0.2f, 0.3f});
+            case "android/hardware/SensorEvent->sensor:Landroid/hardware/Sensor;": {
+                Object v = dvmObject.getValue();
+                Object s = v instanceof java.util.Map ? ((java.util.Map<?, ?>) v).get("sensor") : null;
+                return s instanceof DvmObject ? (DvmObject<?>) s
+                        : vm.resolveClass("android/hardware/Sensor").newObject(1);
+            }
             case "android/app/ApplicationInfo->sourceDir:Ljava/lang/String;":
             case "android/content/pm/ApplicationInfo->sourceDir:Ljava/lang/String;":
             case "android/app/ApplicationInfo->publicSourceDir:Ljava/lang/String;":
@@ -759,17 +1207,20 @@ public class TaobaoJni extends AbstractJni {
             case "android/content/pm/ApplicationInfo->processName:Ljava/lang/String;":
                 return new StringObject(vm, PROCESS_NAME);
             case "android/content/pm/PackageInfo->signatures:[Landroid/content/pm/Signature;":
-                // 空数组而非 null：SDK 靠字段存在性判断
-                return vm.resolveClass("[Landroid/content/pm/Signature;").newObject(
-                        new DvmObject[0]);
-            case "android/content/pm/PackageInfo->versionName:Ljava/lang/String;":
-                return new StringObject(vm, "10.68.0");
-            case "android/content/pm/PackageInfo->packageName:Ljava/lang/String;":
-                return new StringObject(vm, PROCESS_NAME);
+                // 字段存在但值为 null：SDK 会自行通过 sourceDir 读 base.apk 验签
+                return null;
+            case "android/content/pm/PackageInfo->versionName:Ljava/lang/String;": {
+                Object v = dvmObject.getValue();
+                return new StringObject(vm, v instanceof String ? "10.0.0" : deviceVersion);
+            }
+            case "android/content/pm/PackageInfo->packageName:Ljava/lang/String;": {
+                Object v = dvmObject.getValue();
+                return new StringObject(vm, v instanceof String ? (String) v : PROCESS_NAME);
+            }
             case "android/content/pm/PackageInfo->versionCode:I":
-                return DvmInteger.valueOf(vm, 26800);
+                return DvmInteger.valueOf(vm, 1006910);
             default:
-                return super.getObjectField(vm, dvmObject, signature);
+                return traceMissing(signature, super.getObjectField(vm, dvmObject, signature));
         }
     }
 }

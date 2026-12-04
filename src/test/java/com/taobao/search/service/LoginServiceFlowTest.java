@@ -208,14 +208,14 @@ class LoginServiceFlowTest {
     }
 
     @Test
-    void staleProfileGstIsNotSentWhenSignerHasNone() throws Exception {
+    void profileGstIsUsedWhenSignerHasNone() throws Exception {
         RealDeviceProfile profile = new RealDeviceProfile();
         profile.xgst = "old-gst";
         set(service, "profile", profile);
         assertTrue(service.sendCode("13800000000", "86", "CN").success);
         Request req = lastFor("smssend");
-        assertFalse(form(req.body).containsKey("x-gst"));
-        assertNull(req.gst);
+        assertEquals("old-gst", form(req.body).get("x-gst"));
+        assertEquals("old-gst", req.gst);
     }
 
     @Test

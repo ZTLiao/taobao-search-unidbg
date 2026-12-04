@@ -83,6 +83,7 @@ def build():
         "apiReferer": "",
         "wua": "",
         "wuaT": "",
+        "xgst": "",
     }
 
 

@@ -1,0 +1,126 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: taobao-search-unidbg
+  namespace: taobao-search
+  labels:
+    app.kubernetes.io/name: taobao-search-unidbg
+    app.kubernetes.io/component: api
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: taobao-search-unidbg
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: taobao-search-unidbg
+        app.kubernetes.io/component: api
+      annotations:
+        checksum/config: "CHANGE_ME_ON_CONFIG_UPDATE"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: app
+          image: taobao-search-unidbg:1.0.0
+          imagePullPolicy: IfNotPresent
+          # 用 shell 展开 ConfigMap 中的 APP_ARGS（空格分隔的 --key=value），
+          # 同时展开 JAVA_OPTS；exec 保持 PID 1 信号转发。
+          command:
+            - sh
+            - -c
+            - exec java ${JAVA_OPTS:-} -jar /app/app.jar ${APP_ARGS:-} --spring.config.additional-location=file:/etc/taobao-search/
+          ports:
+            - name: http
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: JAVA_OPTS
+              value: "-Xms512m -Xmx1024m -Djava.security.egd=file:/dev/./urandom"
+            - name: APP_ARGS
+              valueFrom:
+                configMapKeyRef:
+                  name: taobao-search-config
+                  key: APP_ARGS
+            - name: SPRING_PROFILES_ACTIVE
+              value: "prod"
+            - name: MTOP_COOKIE
+              valueFrom:
+                secretKeyRef:
+                  name: taobao-search-secret
+                  key: mtop-cookie
+                  optional: true
+            - name: MTOP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: taobao-search-secret
+                  key: mtop-token
+                  optional: true
+            - name: SIGN_RPC_URL
+              valueFrom:
+                secretKeyRef:
+                  name: taobao-search-secret
+                  key: sign-rpc-url
+                  optional: true
+            - name: SIGN_RPC_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: taobao-search-secret
+                  key: sign-rpc-token
+                  optional: true
+          volumeMounts:
+            - name: config
+              mountPath: /etc/taobao-search
+              readOnly: true
+            - name: uploads
+              mountPath: /tmp/tb_img
+            - name: state
+              mountPath: /app/target
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "768Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1536Mi"
+      volumes:
+        - name: config
+          configMap:
+            name: taobao-search-config
+        - name: uploads
+          emptyDir: {}
+        - name: state
+          emptyDir: {}
+      terminationGracePeriodSeconds: 30
