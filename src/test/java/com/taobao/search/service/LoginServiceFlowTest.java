@@ -204,18 +204,65 @@ class LoginServiceFlowTest {
         assertTrue(service.sendCode("13800000000", "86", "CN").success);
         Request req = lastFor("smssend");
         assertEquals("current-gst", form(req.body).get("x-gst"));
-        assertEquals("current-gst", req.gst);
+        assertNull(req.gst); // 当前传输策略只将 GST 放 form。
     }
 
     @Test
-    void profileGstIsUsedWhenSignerHasNone() throws Exception {
+    void profileSecuritySnapshotsAreNotUsedWhenSignerHasNone() throws Exception {
         RealDeviceProfile profile = new RealDeviceProfile();
         profile.xgst = "old-gst";
+        profile.sgext = "old-sgext";
+        profile.miniWua = "old-mini";
+        profile.wua = "old-wua";
         set(service, "profile", profile);
         assertTrue(service.sendCode("13800000000", "86", "CN").success);
         Request req = lastFor("smssend");
-        assertEquals("old-gst", form(req.body).get("x-gst"));
-        assertEquals("old-gst", req.gst);
+        assertFalse(form(req.body).containsKey("x-gst"));
+        assertFalse(form(req.body).containsKey("x-sgext"));
+        assertFalse(form(req.body).containsKey("x-mini-wua"));
+        assertEquals("wua", form(req.body).get("wua"));
+        assertNull(req.gst);
+    }
+
+    @Test
+    void wuaIsPreparedWithMtopProfileBeforeFirstCallWithoutSessionIdentitySwitch() throws Exception {
+        RealDeviceProfile profile = new RealDeviceProfile();
+        profile.utdid = "mtop-profile-utdid";
+        profile.deviceId = "mtop-profile-device";
+        profile.loginUtdid = "sdk-utdid";
+        profile.loginDeviceId = "sdk-device";
+        set(service, "profile", profile);
+        set(service, "signBackend", "unidbg");
+        set(service, "loginTransport", "http");
+        FakeSigner signer = (FakeSigner) get(service, "signerRouter");
+        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+        assertTrue(result.success, result.ret);
+        assertTrue(result.serverOnly);
+        assertTrue(signer.preparedBeforeWua);
+        assertEquals(profile.utdid, signer.preparedContext.getUtdid());
+        assertEquals(profile.deviceId, signer.preparedContext.getDeviceId());
+        assertEquals(profile.utdid, signer.lastContext.getUtdid());
+        JSONObject login = nested(JSON.parseObject(form(lastFor("smssend").body).get("data")), "loginInfo");
+        assertEquals(profile.loginUtdid, login.getString("utdid"));
+        assertEquals(profile.loginDeviceId, login.getString("deviceId"));
+    }
+
+    @Test
+    void sms419IsFailureAndDiagnosticDoesNotClaimSignatureOrDelivery() throws Exception {
+        requireValidation = true;
+        set(service, "signBackend", "unidbg");
+        set(service, "loginTransport", "http");
+        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+        assertFalse(result.success);
+        assertEquals(419, result.http);
+        assertEquals(1, requests.size()); // 不自动重试、不隐式切换原生栈
+        Map<String, Object> diag = com.taobao.search.login.LoginDiagnostics.result(result);
+        assertEquals("GATEWAY_REJECTED_OR_CHALLENGE", diag.get("category"));
+        assertEquals("UNKNOWN", diag.get("signatureAccepted"));
+        assertEquals(false, diag.get("smsAccepted"));
+        assertEquals(false, diag.get("deliveryConfirmed"));
+        assertFalse(session.isLoggedIn());
+        assertThrows(IllegalArgumentException.class, () -> session.resolveSmsSid("+8613800000000", null));
     }
 
     @Test
@@ -412,6 +459,8 @@ class LoginServiceFlowTest {
             if (path.contains("prelogininfo")) {
                 json = okData("{\"code\":\"3000\",\"actionType\":\"SUCCESS\","
                         + "\"returnValue\":{\"needLogout\":\"false\",\"loginValidators\":{}}}");
+            } else if (requireValidation && path.contains("smssend")) {
+                json = "{\"ret\":[\"FAIL_SYS_USER_VALIDATE::validation required\"],\"data\":{}}";
             } else if (path.contains("smssend")) {
                 json = okData("{\"code\":\"3000\",\"actionType\":\"SUCCESS\","
                         + "\"returnValue\":{\"extMap\":{\"smsSid\":\"challenge\"}}}");
@@ -448,7 +497,7 @@ class LoginServiceFlowTest {
             }
             byte[] raw = json.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().put("Set-Cookie", Collections.singletonList("x5sec=ok; Path=/"));
-            exchange.sendResponseHeaders(200, raw.length);
+            exchange.sendResponseHeaders(requireValidation && path.contains("smssend") ? 419 : 200, raw.length);
             try (OutputStream out = exchange.getResponseBody()) { out.write(raw); }
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -531,9 +580,17 @@ class LoginServiceFlowTest {
         String gst;
         String wuaValue = "wua";
         boolean fallback;
+        SignContext preparedContext;
+        boolean preparedBeforeWua;
 
         @Override
-        public String wua(String timestamp, String appKey, int env, String requestedBackend) { return wuaValue; }
+        public void prepare(String backend, SignContext ctx) { preparedContext = ctx; }
+
+        @Override
+        public String wua(String timestamp, String appKey, int env, String requestedBackend) {
+            preparedBeforeWua = preparedContext != null;
+            return wuaValue;
+        }
 
         @Override
         public Map<String, String> sign(String api, String version, String appKey, long t,

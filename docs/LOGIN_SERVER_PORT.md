@@ -1,7 +1,9 @@
 # 将 App 登录流程迁移到服务端：执行状态与边界
 
 > 记录日期：2026-12-04　|　状态：执行记录
-> 一句话结论：登录业务逻辑可重写到服务端，真机原生栈扫码登录与图搜已验收；2026-12-04 修正请求形态后 rpc/unidbg 两条纯 HTTP 路径签名层均通过（419），剩余为风控验证。原生图搜最新实现见 `IMAGE_SEARCH_NATIVE.md`。
+> 当前结论（修正）：纯服务端短信发送尚未验收成功。`419 / USER_VALIDATE` 只能证明请求被拦截或要求验证，不能证明签名通过，更不能归因于出口 IP 限流。真机原生成功不等于纯服务端成功。最新排查与执行方式见 [LOGIN_419_PLAN.md](LOGIN_419_PLAN.md)。
+>
+> 以下按时间保留历史实验；其中“419=签名层通过”“快照可代替设备态”的推断已撤回，以最新方案和实际业务响应为准。
 
 ## 是否可行
 
@@ -154,7 +156,7 @@ login.sign-backend=rpc
 - 增加 70103、20102 类型探测、70201 探测和 WUA/`xgst` 快照回退；
 - WUA 已能稳定生成（133/157 长度），但 `70102` 仍只返回 4 头 + `wua`，**第五头 `x-gst` 尚未产出**，登录仍为 `FAIL_SYS_ILEGEL_SIGN`。
 
-结论：纯服务端短信/扫码登录还差 `x-gst`。它是 SG 初始化完整度的产物，不是可由 WUA 替代的普通字段。当前服务端已支持 `profile.xgst` / `profile.wua` 快照回退：把一次真机 70102 的 `x-gst`、`wua` 写入设备画像后，可完全不启桥接重放登录。
+历史推断（已撤回）：不能确定只差 `x-gst`，更不能认为写入真机快照即可完成脱机登录。最新实现不再用历史 profile 安全字段或 WUA 替代 GST。
 
 ### 2026-12-04 真机对照修正
 
@@ -195,16 +197,16 @@ unidbg: x-sgext=380  x-mini-wua=101
 - 70102 的 JNI 追踪只有 `getPackageName/getFilesDir/ClassLoader`，其余全部读 native 缓存，证实补 Java DeviceInfo 无效。
 - `UserTrackUFWrapper` 每 30 秒把上一次四头经 `10503/ut-uf-factors` 写入本地 KV；unidbg 已能写入但 70102 sgext 不变。
 - **原生传输 `POST /api/login/send-code` 已成功下发短信**（`login.transport=native`）。
-- 补齐原生 70102 重签（`useWua=false`）和请求形态后，**纯 HTTP rpc 路径已从 `ILEGEL_SIGN` 进入 `USER_VALIDATE`（419）**，签名层通过。
-- 同样修正请求形态后，**纯服务端 unidbg 路径也从 `ILEGEL_SIGN` 进入 `USER_VALIDATE`（419）**；`x-sgext` 仍是 420，但已不再影响签名校验。
+- 补齐原生 70102 重签（`useWua=false`）和请求形态后，纯 HTTP rpc 路径曾从 `ILEGEL_SIGN` 变为 `USER_VALIDATE`（419）；不能据此确认验签通过。
+- 纯服务端 unidbg 路径也曾返回 `USER_VALIDATE`（419）；`x-sgext` 仍约 420，是否影响签名/设备校验尚未确认。
 - 关键修正：
-  1. `x-mini-wua` 只放 form，不发 HTTP header；
+  1. `x-mini-wua` 的 form/header 位置及 URL 编码仍待最终出站抓包确认（历史实现先后改过，不能都当作已验证）；
   2. 不发 `x-pv` header；
   3. profile 快照不再覆盖当次 `x-sgext`/`x-mini-wua`；
   4. 登录 appKey 固定 `21646297`，`m-pv` 跟随 form `pv`；
   5. `loginInfo` 身份与 Mtop 头身份分离（登录 SDK utdid/deviceId/umid/apdId）。
-- rpc 与 unidbg 两条路径的签名层都已通过，419 属于网关风控/账号验证，不是补环境失败。
-- unidbg 的 sgext 仍缺网络字段（MAC/IP/DNS），是设备指纹保真度问题，不影响当前签名校验；
+- rpc 与 unidbg 两条 HTTP 路径均未完成短信业务成功验收；419 无法排除签名、设备态、协议或风控因素。
+- unidbg 的 sgext 与真机有明显差异，其字段来源与校验影响仍需验证；
   继续补 native 采集的优先级见 [XSGEXT_ANALYSIS.md](XSGEXT_ANALYSIS.md)。
 
 真机 native 流程本轮已实测：prelogin `SUCCESS`、QR `SUCCESS`、登录态图搜返回真实商品。

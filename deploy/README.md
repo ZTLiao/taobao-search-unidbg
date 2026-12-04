@@ -22,7 +22,6 @@ java -jar target/taobao-search-unidbg-1.0.0.jar \
   --image.provider=mtop --image.sign-backend=unidbg --image.transport=http \
   --unidbg.enabled=true \
   --image.allowed-dir=/tmp/tb_img \
-  --login.persist=true --login.state-file=target/login-session.json
 ```
 
 > **重要**：本项目启动需要运行参数。裸跑 `java -jar` 会用 `application.properties` 默认值，
@@ -145,10 +144,9 @@ docker push <registry>/taobao-search-unidbg:1.0.0
 #    deploy/k8s/03-deployment.yaml 中 image: taobao-search-unidbg:1.0.0
 #    改为 <registry>/taobao-search-unidbg:1.0.0
 
-# 3. 若有真实凭据，覆盖 Secret（不要把真实值写进 YAML 提交）
+# 3. 仅外接签名服务时设置其访问令牌（不保存淘宝登录态；不要提交真实值）
 kubectl -n taobao-search create secret generic taobao-search-secret \
-  --from-literal=mtop-cookie='...' \
-  --from-literal=mtop-token='...' \
+  --from-literal=sign-rpc-token='...' \
   --dry-run=client -o yaml | kubectl apply -f -
 
 # 4. 部署
@@ -186,7 +184,7 @@ kubectl -n kube-system get deploy metrics-server
 
 在 9090 以 app / unidbg 模式启动（关键参数见「一、本地手动测试」），并显式加上
 `--image.transport=http`：本机 frida bridge 在 9191 在线时，图搜默认 `auto` 会自动改走原生栈，
-只有显式 `http` 才是纯服务端。沿用 `target/live-profile.json` 设备画像与 `target/login-session.json` 会话。
+只有显式 `http` 才是纯服务端。历史测试曾沿用 live-profile 与旧会话；当前已禁止恢复会话文件，登录态仅在进程内存中有效，重启后需重新登录。
 
 | 端点 | 实测结果 |
 |---|---|
@@ -204,5 +202,4 @@ kubectl -n kube-system get deploy metrics-server
   419 表示签名层已通过而非部署故障。
 - 真机相关能力（原生搜图、Frida RPC 签名）需要额外桥接服务，不在本镜像内；
   默认镜像提供的是 app / unidbg 纯服务端基础能力（随包 APK/SO，无需桥接）。
-- 日志与会话文件（如 `target/pure-server.log`、`target/login-session.json`）位于 `target/`，
-  属忽略目录；容器中使用 `emptyDir` 挂载 `/app/target`，重启后会话不保留。
+- 日志等运行输出（如 `target/pure-server.log`）位于 `target/`，属忽略目录；登录凭据只驻留 JVM 内存，不写入文件。每次进程重启均为未登录状态，不依赖卷是否保留。

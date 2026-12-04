@@ -41,8 +41,6 @@ public class HumanBehaviorSimulator {
     private String injectedUtdid;
     @Value("${mtop.device-id:}")
     private String injectedDeviceId;
-    @Value("${mtop.sid:}")
-    private String injectedSid;
     @Value("${mtop.lat:}")
     private String injectedLat;
     @Value("${mtop.lng:}")
@@ -91,7 +89,7 @@ public class HumanBehaviorSimulator {
                 : p != null && notEmpty(p.utdid) ? p.utdid.trim() : generateUtdid();
         sessionDeviceId = notEmpty(injectedDeviceId) ? injectedDeviceId.trim()
                 : p != null && notEmpty(p.deviceId) ? p.deviceId.trim() : generateDeviceId();
-        sessionSid = injectedSid == null ? "" : injectedSid.trim();
+        sessionSid = "";
         sessionLat = injectedLat == null ? "" : injectedLat.trim();
         sessionLng = injectedLng == null ? "" : injectedLng.trim();
         sessionUmt = notEmpty(injectedUmt) ? injectedUmt.trim()

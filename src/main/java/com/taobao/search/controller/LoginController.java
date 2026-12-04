@@ -29,6 +29,11 @@ public class LoginController {
         return ok(session.status());
     }
 
+    @GetMapping("/diagnostics")
+    public Map<String, Object> diagnostics() {
+        return ok(loginService.diagnostics());
+    }
+
     /** 登录页前置探测；与 App 一样在发码前调用。 */
     @PostMapping("/prelogin")
     public synchronized Map<String, Object> prelogin(@RequestBody Map<String, Object> body) {
@@ -72,6 +77,7 @@ public class LoginController {
         d.put("smsSid", r.smsSid);
         d.put("businessCode", r.businessCode);
         d.put("businessMessage", r.businessMessage);
+        d.put("diagnostics", com.taobao.search.login.LoginDiagnostics.result(r));
         // 诊断：把 ILEGEL_SIGN / 风控明确透传给网页，便于用户判断签名源是否有效
         d.put("hint", hint(r));
         return ok(d);
@@ -251,6 +257,7 @@ public class LoginController {
         d.put("xUmtSource", r.xUmtSource);
         d.put("cookieKeys", r.cookieKeys);
         d.put("hint", hint(r));
+        d.put("diagnostics", com.taobao.search.login.LoginDiagnostics.result(r));
         if (r.loggedIn) d.put("session", session.status());
         if (!includeSession) d.put("rawResponseIncluded", false);
         return d;
@@ -269,6 +276,7 @@ public class LoginController {
         d.put("businessMessage", r.businessMessage);
         d.put("http", r.http);
         d.put("hint", hint(r));
+        d.put("diagnostics", com.taobao.search.login.LoginDiagnostics.result(r));
         return d;
     }
 
@@ -277,8 +285,10 @@ public class LoginController {
         if (ret.contains("ILEGEL_SIGN") || ret.contains("ILLEGAL_SIGN")) {
             return "签名未被网关认可；需核对签名输入、请求字段和设备态，不能仅凭该错误确定原因。签名源=" + r.signBackend;
         }
-        if (ret.contains("USER_VALIDATE") || ret.contains("RGV587")) {
-            return "签名已通过，但触发淘宝风控验证；请完成滑块/人机验证或稍后重试。";
+        if (r.http == 419 || ret.contains("USER_VALIDATE") || ret.contains("RGV587") || ret.contains("ANTI_ATTACK")) {
+            return "请求被网关拦截或要求额外验证；419 不能证明签名通过，也不能单独判定为 IP 限流。"
+                    + (com.taobao.search.login.LoginDiagnostics.hasChallenge(r)
+                    ? "响应含后续验证入口，需由本人完成官方验证。" : "本次未取得可继续的验证入口，短信发送未确认成功。");
         }
         if ("H5".equals(r.actionType) || "UCC_H5".equals(r.actionType) || notEmpty(r.h5Url) || notEmpty(r.loginPostUrl))
             return "登录需继续 H5/UCC 验证；打开后续页并在完成后把回跳 URL 交回 /h5/continue。";

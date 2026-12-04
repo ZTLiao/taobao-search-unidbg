@@ -303,7 +303,7 @@ public class MtopHttpClient {
                 : ApiResponse.fail(api, backendUsed, lastUrl, "握手重试耗尽");
         return base.withDiagnostics("TOKEN_REQUIRED", tokenManager.source(), trail.size(),
                 "token 握手重试耗尽：请检查网关是否下发 _m_h5_tk(Set-Cookie)，"
-                        + "或通过 mtop.token / mtop.cookie 注入自持凭据",
+                        + "或通过运行期间的接口注入自持凭据",
                 trail, signMeta);
     }
 

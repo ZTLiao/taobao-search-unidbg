@@ -17,6 +17,10 @@ public class RealDeviceProfile {
 
     public String utdid;
     public String deviceId;
+    /** 可选的登录 SDK 独立身份；未设置时与本画像的 Mtop 身份一致。 */
+    public String loginUtdid;
+    public String loginDeviceId;
+    public String loginUmid;
     public String sid;
     public String uid;
     public String umt;

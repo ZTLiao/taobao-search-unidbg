@@ -24,8 +24,6 @@ data:
     --image.transport=http
     --unidbg.enabled=true
     --image.allowed-dir=/tmp/tb_img
-    --login.persist=true
-    --login.state-file=/app/target/login-session.json
 
   # ===== 非敏感配置覆盖（挂载到 /etc/taobao-search/application.yaml）=====
   application.yaml: |
@@ -35,5 +33,4 @@ data:
     image:
       allowed-dir: /tmp/tb_img
     login:
-      persist: true
-      state-file: /app/target/login-session.json
+      persist: false

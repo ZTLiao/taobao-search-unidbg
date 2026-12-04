@@ -112,9 +112,8 @@ AliUserSmsCodeViewNew.onKeyDown
   mobile、site、autoLoginToken、ssoToken、cookies、externalCookies 和顶层 deviceToken，
   模拟 `LoginDataHelperTask → onLoginSuccess → registerSessionInfo`。Cookie、sid/uid
   不完整时不宣称登录成功，也不覆盖上一个有效会话。会话提交前先在内存暂存并过滤删除型
-  Cookie；被拒绝的响应不会触发会话持久化副作用。
-- 会话字段和 Cookie 写入 Git 忽略目录中的 `target/login-session.json`，对应 App 的
-  SessionManager/SharedPreferences 持久化；测试可直接创建无持久化实例。
+  Cookie；被拒绝的响应不会覆盖当前有效会话。
+- 会话字段和 Cookie 仅驻留当前服务进程内存；每次重启均为干净未登录状态，不读取或写入会话文件。
 - 登录后调用一次 `mtop.taobao.login.token.get`，保存 access/refresh token；失败不回滚
   已建立的短信会话。该请求 data 本次未抓字段原文，目前使用 `{}`，仍属待在线核对项。
 - `/api/login/autologin` 对应 `AutoLoginBusiness`，用保存的 autoLoginToken、userId、

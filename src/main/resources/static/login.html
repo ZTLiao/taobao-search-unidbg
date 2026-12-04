@@ -249,7 +249,7 @@ async function refreshStatus(){
     const backends = (health.availableBackends||[]).join('/');
     $('sigBadge').textContent = '签名源：' + backends;
     $('envHint').innerHTML = '可用签名后端：<code>'+backends+'</code>。登录接口强制要求 app 私有签名；'
-      + '若仅 <code>unidbg</code> 可用，签名已可过网关，通常进入 <code>USER_VALIDATE</code>（419 风控）；更高通过率仍建议接入真机 frida 桥接（<code>rpc</code>）。';
+      + '后端可用不等于网关接受。<code>419 / USER_VALIDATE</code> 不能证明签名通过或短信已发送；纯服务端验收必须为 <code>http + unidbg + live WUA</code>，并返回业务成功和 smsSid。';
   }catch(e){ $('envHint').textContent='状态检测失败：'+e.message; }
 }
 refreshStatus();
@@ -285,8 +285,8 @@ async function sendCode(){
     const typ = d.success?'ok':(String(d.ret||'').includes('ILEGEL_SIGN')?'err':'warn');
     show('loginStatus',
       '<b>预检：</b>'+(preOk?'成功':'已跳过（失败不阻断）')+'<br>'
-      +'<b>ret：</b><code>'+(d.ret||'无')+'</code><br><b>签名源：</b>'+(d.signBackend||'-')
-      +' · x-sign=<code>'+(d.xSignPreview||'-')+'</code><br><b>提示：</b>'+(d.hint||''), typ);
+      +'<b>ret：</b><code>'+esc(d.ret||'无')+'</code><br><b>签名源：</b>'+esc(d.signBackend||'-')
+      +'<br><b>诊断：</b>'+esc(JSON.stringify(d.diagnostics||{}))+'<br><b>提示：</b>'+esc(d.hint||''), typ);
   }catch(e){ show('loginStatus','请求失败：'+e.message,'err'); }
   finally{ btn.disabled=false; btn.textContent='重新获取'; }
 }

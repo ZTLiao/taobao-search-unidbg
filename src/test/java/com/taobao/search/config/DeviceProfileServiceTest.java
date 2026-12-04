@@ -20,7 +20,7 @@ class DeviceProfileServiceTest {
         Path file = tmp.resolve("device.json");
         Files.writeString(file, "{\"utdid\":\"0123456789abcdefghijklmn\","
                 + "\"deviceId\":\"0123456789012345678901234567890123456789012\","
-                + "\"umt\":\"01234567890123456789012345678901\","
+                + "\"umt\":\"01234567890123456789012345678901\",\"sid\":\"old-sid\",\"uid\":\"old-uid\","
                 + "\"ttid\":\"231200@taobao_android_10.69.10\","
                 + "\"deviceBrand\":\"samsung\",\"deviceModel\":\"SM-S9280\","
                 + "\"osVersion\":\"14\",\"appUa\":\"UA-SM-S9280\"}");
@@ -37,6 +37,7 @@ class DeviceProfileServiceTest {
         HumanBehaviorSimulator human = new HumanBehaviorSimulator();
         set(human, "deviceProfile", service);
         human.init();
+        assertEquals("", human.sessionSid());
         assertEquals("0123456789abcdefghijklmn", human.sessionUtdid());
         assertEquals("0123456789012345678901234567890123456789012", human.sessionDeviceId());
         assertEquals("UA-SM-S9280", human.appUa());

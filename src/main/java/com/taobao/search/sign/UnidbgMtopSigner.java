@@ -34,6 +34,9 @@ public class UnidbgMtopSigner implements MtopSigner {
     @Value("${mtop.umt:}")
     private String deviceUmt;
 
+    @Value("${mtop.app-version:10.69.10}")
+    private String appVersion;
+
     /** UMID 模拟器：pinned/derived/remote 三种来源，优先于静态配置值。 */
     @Autowired(required = false)
     private UmidTokenSimulator umidSimulator;
@@ -51,7 +54,7 @@ public class UnidbgMtopSigner implements MtopSigner {
                             SgPaths.totemPath(),
                             com.taobao.search.config.TaobaoConstants.APP_KEY,
                             System.getProperty("sg.app-version",
-                                    com.taobao.search.config.TaobaoConstants.APP_VERSION),
+                                    appVersion),
                             false);
                 }
             }
@@ -66,6 +69,9 @@ public class UnidbgMtopSigner implements MtopSigner {
 
     /** WUA 之前先写入同一设备身份；否则 20102 会抢先初始化出全零 x-umt。 */
     public void prepare(SignContext ctx) {
+        // 在 SO 构造/JNI_OnLoad 前配置，不能等 engine() 创建结束后才设置身份。
+        com.taobao.search.jni.TaobaoJni.configureDevice(ctx.getUtdid(), "com.taobao.taobao",
+                System.getProperty("sg.app-version", appVersion), System.getProperty("sg.android-id", ""));
         engine().configure(ctx);
     }
 

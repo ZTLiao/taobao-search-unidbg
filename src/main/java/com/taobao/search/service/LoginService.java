@@ -222,6 +222,28 @@ public class LoginService {
         return deviceProfile == null ? null : deviceProfile.get();
     }
 
+    /** 只读本地配置，不签名、不探测网关、不发送短信。 */
+    public Map<String, Object> diagnostics() {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        String backend = signerRouter.backendName(signBackend);
+        m.put("transport", loginTransport);
+        m.put("signBackend", backend);
+        m.put("wuaSource", wuaSource);
+        m.put("strictServerOnly", "http".equalsIgnoreCase(loginTransport)
+                && "unidbg".equals(backend) && "live".equalsIgnoreCase(wuaSource));
+        m.put("profileLoaded", profile() != null);
+        m.put("sessionPresent", session.isLoggedIn());
+        m.put("sessionPersistence", "DISABLED_MEMORY_ONLY");
+        m.put("startupSessionRestore", false);
+        m.put("realDeviceRootfsEnabled", Boolean.getBoolean("sg.rootfs"));
+        m.put("historicalMiniWuaInjection", false);
+        m.put("dynamicProfileFallback", false);
+        m.put("gateway", gateway);
+        m.put("device", deviceProfile == null ? Collections.emptyMap() : deviceProfile.status());
+        m.put("smsSuccessCriteria", "2xx + SUCCESS + code=3000 + actionType=SUCCESS + smsSid；手机收件另行确认");
+        return m;
+    }
+
     /** 移动端 UA：模拟量产 Xiaomi 10.69.10，避免暴露模拟器/PC 形态 */
     /** unidbg 必须使用与签名引擎同一组会话设备身份；profile 保留给 rpc 真机。 */
     private boolean useSessionIdentity() {
@@ -294,8 +316,12 @@ public class LoginService {
             d.appVersion = p != null && notEmpty(p.appVersion) ? p.appVersion : TaobaoConstants.APP_VERSION;
             d.osVersion = p != null && notEmpty(p.osVersion) ? p.osVersion : "14";
         }
-        // 登录 SDK 自有身份与 Mtop 头身份分离（真机实测两者不同）：
-        // Mtop 头继续用 profile 的 axIqo/cBD，loginInfo/riskControlInfo 用这里的 SDK 身份。
+        // 可选的登录 SDK 独立身份；默认与集中设备画像同源，不混入另一设备的 ID。
+        if (p != null) {
+            if (notEmpty(p.loginUtdid)) d.utdid = p.loginUtdid;
+            if (notEmpty(p.loginDeviceId)) d.deviceId = p.loginDeviceId;
+            if (notEmpty(p.loginUmid)) d.umidToken = p.loginUmid;
+        }
         if (notEmpty(loginUtdid)) d.utdid = loginUtdid;
         if (notEmpty(loginDeviceId)) d.deviceId = loginDeviceId;
         if (notEmpty(loginUmid)) d.umidToken = loginUmid;
@@ -335,10 +361,21 @@ public class LoginService {
      * 设备身份配置 JNI，否则 20102 以空身份初始化，x-umt 全零且 x-sign 与之不一致。
      */
     private void prepareSigner() {
-        if (!useSessionIdentity()) return;
-        ClientLoginRequest.Device d = device();
-        SignContext ctx = new SignContext(d.utdid, d.deviceId, session.mtopSid(), session.mtopUid(),
-                d.ttid, "openappkey=DEFAULT_AUTH", "27", loginLat, loginLng).withUmt(d.umidToken);
+        if (!"unidbg".equals(signerRouter.backendName(signBackend))) return;
+        // 20102 先于 70102 执行，必须在首次 WUA 前配置 Mtop 身份（不是可选的 SDK 独立身份）。
+        RealDeviceProfile p = profile();
+        String u = p != null && notEmpty(p.utdid) ? p.utdid : utdid;
+        String id = p != null && notEmpty(p.deviceId) ? p.deviceId : deviceId;
+        String token = p != null && notEmpty(p.umt) ? p.umt
+                : p != null && notEmpty(p.umidToken) ? p.umidToken : umt;
+        String tid = p != null && notEmpty(p.ttid) ? p.ttid : ttid;
+        if (useSessionIdentity()) {
+            u = human.sessionUtdid(); id = human.sessionDeviceId();
+            token = human.sessionUmt(); tid = human.effectiveTtid(ttid);
+        }
+        SignContext ctx = new SignContext(u, id, session.mtopSid(), session.mtopUid(), tid,
+                p != null && notEmpty(p.extdata) ? p.extdata : "openappkey=DEFAULT_AUTH",
+                p != null && notEmpty(p.xFeatures) ? p.xFeatures : "27", loginLat, loginLng).withUmt(token);
         signerRouter.prepare(signBackend, ctx);
     }
 
@@ -779,10 +816,14 @@ public class LoginService {
                              String phone, String smsSid) {
         LoginResult r = new LoginResult();
         r.api = api;
+        r.transport = "http";
+        r.signBackend = signerRouter.backendName(signBackend);
+        r.serverOnly = "http".equalsIgnoreCase(loginTransport) && "unidbg".equals(r.signBackend)
+                && "live".equalsIgnoreCase(wuaSource);
         if (nativeClient != null && nativeClient.isConfigured()
                 && ("native".equalsIgnoreCase(loginTransport)
                     || ("auto".equalsIgnoreCase(loginTransport) && nativeClient.isAvailable()))) {
-            return callNative(api, data, isLogin, phone);
+            return callNative(api, data, isLogin, requireSmsSid, phone);
         }
         long t = System.currentTimeMillis() / 1000;
 
@@ -912,27 +953,18 @@ public class LoginService {
         p.put("nq", rpcBackend && notEmpty(sign.get("nq")) ? sign.get("nq") : effNq);
         p.put("pv", rpcBackend && notEmpty(sign.get("pv")) ? sign.get("pv") : effPv);
         boolean allSec = !"sign-only".equalsIgnoreCase(securityHeaders);
-        RealDeviceProfile profNow = profile();
         // rpc/native 后端返回的是当次签名实际覆盖的指纹，必须优先于 profile 快照；
         // 否则头部被旧 sgext/mini-wua 覆盖，x-sign 必判 ILLEGAL。
         String formMiniWua = sign.get("x-mini-wua");
-        if (!notEmpty(formMiniWua) && profNow != null && notEmpty(profNow.miniWua)) {
-            formMiniWua = profNow.miniWua;
-        }
         if (allSec && notEmpty(formMiniWua)) p.put("x-mini-wua", formMiniWua);
         String formSgext = sign.get("x-sgext");
-        if (!notEmpty(formSgext) && profNow != null && notEmpty(profNow.sgext)) {
-            formSgext = profNow.sgext;
-        }
         if (allSec && notEmpty(formSgext)) p.put("x-sgext", formSgext);
         String formWua = sign.get("wua");
         String formGst = sign.get("x-gst");
-        if (!notEmpty(formGst) && profNow != null && notEmpty(profNow.xgst)) formGst = profNow.xgst;
-        if (!notEmpty(formWua) && profNow != null && notEmpty(profNow.wua)) formWua = profNow.wua;
         if (!notEmpty(formWua)) formWua = lastWua.get();
         log.debug("sign keys={} wuaLen={} gstLen={}", sign.keySet(),
                 formWua == null ? 0 : formWua.length(), formGst == null ? 0 : formGst.length());
-        if (!notEmpty(formGst)) formGst = formWua; // 无 x-gst 时用同一当次 WUA 兜底
+        // GST 与 WUA 不是同一字段；缺 GST 时省略，不能用 WUA 或旧快照代替。
         if (allSec && notEmpty(formGst)) p.put("x-gst", formGst);
         if (allSec && notEmpty(formWua)) p.put("wua", formWua);
 
@@ -974,29 +1006,18 @@ public class LoginService {
         h.put("nq", effNq);
         // 真机 sign_by_mtop 返回的是 form 语义 `sign`，网络层再映射为 x-sign 头。
         if (notEmpty(xSign)) h.put("x-sign", xSign);
-        String signWua = sign.get("wua");
-        if (!notEmpty(signWua) && profNow != null && notEmpty(profNow.wua)) signWua = profNow.wua;
-        if (!notEmpty(signWua)) signWua = lastWua.get();
-        if (allSec && notEmpty(signWua)) { /* wua 只保留 form */ }
-        String signGst = sign.get("x-gst");
-        if (!notEmpty(signGst) && profNow != null && notEmpty(profNow.xgst)) signGst = profNow.xgst;
-        if (!notEmpty(signGst)) signGst = signWua;
-        if (allSec && notEmpty(signGst)) { /* x-gst 只保留 form */ }
         for (Map.Entry<String, String> e : sign.entrySet()) {
             String k = e.getKey();
             boolean async = k.startsWith("x-gst") || k.startsWith("x-sgext") || k.startsWith("x-mini-wua");
             if (!k.startsWith("x-") || (!allSec && async)) continue;
             if ("x-gst".equals(k)) continue;
             String v = e.getValue();
-            // 真机网络层对这两个指纹头做一次 URL 编码后再发；form 仍保留原文。
+            // 当前待验证的传输策略：指纹 header URL 编码，form 使用原值。
+            // Java HashMap.put 抓到的值不能证明最终网络层编码方式。
             if ("x-sgext".equals(k) || "x-mini-wua".equals(k)) {
                 try { v = java.net.URLEncoder.encode(v, "UTF-8"); } catch (Exception ignored) { }
             }
-            if (!notEmpty(v) && profNow != null) {
-                if ("x-sgext".equals(k)) v = profNow.sgext;
-                if ("x-mini-wua".equals(k)) v = profNow.miniWua;
-            }
-            h.put(k, v);
+            if (notEmpty(v)) h.put(k, v);
         }
         // 动态安全字段只使用当次签名结果；历史 profile 不覆盖 header，避免与 form 不一致。
         // unidbg 全零 x-umt 用配置真机值兜底（真实客户端不会是全零）
@@ -1020,12 +1041,12 @@ public class LoginService {
                     len(sign.get("x-sgext")), len(p.get("x-sgext")), len(h.get("x-sgext")),
                     len(sign.get("x-mini-wua")), len(p.get("x-mini-wua")), len(h.get("x-mini-wua")),
                     len(sign.get("x-umt")), len(p.get("umt")), len(h.get("x-umt")));
-            log.info("[LOGIN-DATA] {}", data);
         }
 
         HttpURLConnection conn = null;
         try {
             String body = encode(p);
+            r.requestSummary = com.taobao.search.login.LoginDiagnostics.requestSummary(p, h, body);
             conn = (HttpURLConnection) new URL(gateway + api + "/" + V + "/").openConnection();
             conn.setRequestMethod("POST"); conn.setDoOutput(true);
             conn.setInstanceFollowRedirects(false);
@@ -1070,10 +1091,11 @@ public class LoginService {
     }
 
     /** 走真机 App 自己的 Mtop 原生栈，签名/请求形态/会话均由 App 负责。 */
-    private LoginResult callNative(String api, String data, boolean isLogin, String phone) {
+    private LoginResult callNative(String api, String data, boolean isLogin, boolean requireSmsSid, String phone) {
         LoginResult r = new LoginResult();
         r.api = api;
         r.signBackend = "native";
+        r.transport = "native";
         try {
             JSONObject jo = nativeClient.rawCall(api, V, data, "POST");
             String error = jo.getString("error");
@@ -1089,8 +1111,9 @@ public class LoginService {
                 try { d = JSON.parseObject(dataStr); } catch (Exception ignored) { }
             }
             root.put("data", d == null ? new JSONObject(true) : d);
-            r.http = 200;
-            parseResponse(r, root.toJSONString(), isLogin, false);
+            // Bridge 成功返回不等于已知上游 HTTP 200；桥接未提供实际状态时记为未知。
+            r.http = 0;
+            parseResponse(r, root.toJSONString(), isLogin, requireSmsSid);
             r.success = r.success && notEmpty(error) == false;
             if (isLogin && r.success) finishLogin(r, phone);
         } catch (Exception e) {
@@ -1259,6 +1282,11 @@ public class LoginService {
 
     /** 登录结果 */
     public static class LoginResult {
+        public String requestId = UUID.randomUUID().toString();
+        public String transport = "none";
+        /** 强制 HTTP + unidbg + live WUA；不表示远端已接受或设备态已完整复现。 */
+        public boolean serverOnly;
+        public Map<String, Object> requestSummary = new LinkedHashMap<String, Object>();
         public boolean success;
         public boolean loggedIn;
         public String api;

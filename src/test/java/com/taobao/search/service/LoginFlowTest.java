@@ -143,23 +143,14 @@ class LoginFlowTest {
     }
 
     @Test
-    void rejectedLoginResponseDoesNotPersistOrMutateExistingSession() throws Exception {
-        java.nio.file.Path file = java.nio.file.Files.createTempFile("login-session-reject", ".json");
-        try {
-            LoginSession session = new LoginSession();
-            set(session, "persistEnabled", true);
-            set(session, "stateFile", file.toString());
-            session.registerMtopSession("old-sid", "old-uid");
-            byte[] before = java.nio.file.Files.readAllBytes(file);
-            assertFalse(session.acceptLogin("+8613800000000", "new-sid", null,
-                    null, null, null, null, null, null, null, null,
-                    java.util.Collections.<String>emptyList()));
-            assertEquals("old-sid", session.mtopSid());
-            assertEquals("old-uid", session.mtopUid());
-            assertArrayEquals(before, java.nio.file.Files.readAllBytes(file));
-        } finally {
-            java.nio.file.Files.deleteIfExists(file);
-        }
+    void rejectedLoginResponseDoesNotMutateExistingInMemorySession() {
+        LoginSession session = new LoginSession();
+        session.registerMtopSession("old-sid", "old-uid");
+        assertFalse(session.acceptLogin("+8613800000000", "new-sid", null,
+                null, null, null, null, null, null, null, null,
+                java.util.Collections.<String>emptyList()));
+        assertEquals("old-sid", session.mtopSid());
+        assertEquals("old-uid", session.mtopUid());
     }
 
     @Test
@@ -233,35 +224,27 @@ class LoginFlowTest {
     }
 
     @Test
-    void persistedSessionReloadsWithoutExposingTokenValues() throws Exception {
-        java.nio.file.Path file = java.nio.file.Files.createTempFile("login-session", ".json");
+    void restartAlwaysStartsCleanAndLegacySessionFileIsNeverReadOrChanged() throws Exception {
+        java.nio.file.Path file = java.nio.file.Files.createTempFile("login-session-legacy", ".json");
+        byte[] legacy = "{\"mtopSid\":\"old-sid\",\"mtopUid\":\"old-uid\",\"cookies\":{\"cookie2\":\"old\"}}"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
         try {
-            LoginSession first = new LoginSession();
-            set(first, "persistEnabled", true);
-            set(first, "stateFile", file.toString());
-            first.acceptLogin("+8613800000000", "sid", "uid", "sub", "nick", null, "0",
-                    "auto", "sso", "dev-key", "dev-salt",
-                    java.util.Collections.singletonList("cookie2=c2; Path=/"));
-            first.setAccessTokens("access", "refresh");
+            java.nio.file.Files.write(file, legacy);
+            LoginSession current = new LoginSession();
+            assertFalse(current.isLoggedIn());
+            assertTrue(current.cookieKeys().isEmpty());
+            assertEquals("", current.mtopSid());
+            current.registerMtopSession("new-sid", "new-uid");
+            current.absorb(java.util.Collections.singletonList("cookie2=new-cookie; Path=/"));
 
-            LoginSession restored = new LoginSession();
-            set(restored, "persistEnabled", true);
-            set(restored, "stateFile", file.toString());
-            restored.load();
-            assertTrue(restored.isLoggedIn());
-            assertEquals("sid", restored.mtopSid());
-            assertEquals("cookie2", restored.cookieKeys().get(0));
-            assertEquals(true, restored.status().get("hasAccessToken"));
-            assertEquals("nick", restored.status().get("displayNick"));
+            LoginSession restarted = new LoginSession();
+            assertFalse(restarted.isLoggedIn());
+            assertTrue(restarted.cookieKeys().isEmpty());
+            assertEquals("", restarted.mtopSid());
+            assertArrayEquals(legacy, java.nio.file.Files.readAllBytes(file));
         } finally {
             java.nio.file.Files.deleteIfExists(file);
         }
-    }
-
-    private static void set(Object target, String field, Object value) throws Exception {
-        java.lang.reflect.Field f = target.getClass().getDeclaredField(field);
-        f.setAccessible(true);
-        f.set(target, value);
     }
 
     private JSONObject info(String data) {

@@ -52,18 +52,6 @@ spec:
                   key: APP_ARGS
             - name: SPRING_PROFILES_ACTIVE
               value: "prod"
-            - name: MTOP_COOKIE
-              valueFrom:
-                secretKeyRef:
-                  name: taobao-search-secret
-                  key: mtop-cookie
-                  optional: true
-            - name: MTOP_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: taobao-search-secret
-                  key: mtop-token
-                  optional: true
             - name: SIGN_RPC_URL
               valueFrom:
                 secretKeyRef:

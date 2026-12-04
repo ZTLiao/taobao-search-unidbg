@@ -268,7 +268,7 @@ curl -X POST http://127.0.0.1:9090/api/search \
 ### 2026-12-04（x-sgext 格式还原 / 登录请求形态修复 / 纯服务端模式）
 - **登录请求形态修复**：`x-mini-wua` 只放 form 不发同名 header，`x-pv` header 省略，profile 快照不覆盖当次 `x-sgext`/`x-mini-wua`；登录 `appKey` 固定 `21646297`、`m-pv` 跟随 form `pv`、`loginInfo` 与 Mtop 头身份分离。修复后纯 HTTP rpc 与纯服务端 unidbg 两条路径均从 `ILEGEL_SIGN` 推进到 `USER_VALIDATE`（419），**签名层通过**，剩余为风控验证。见 `LOGIN_SERVER_PORT.md`、`XSGEXT_ANALYSIS.md`。
 - **x-sgext 二进制格式还原**：magic `0x24` + 字段数 + 16B nonce + 从 byte 31 起双字节 XOR 的记录表；真机 20 字段含网络 MAC/IP/DNS，unidbg 19 字段且缺 MAC。JNI 追踪证实 70102 主要读 native 缓存（`0a231bd8575dcf72.txt`、`app_SGLib/.sf/.uf_wk`），补 Java DeviceInfo 无效。工具 `tools/decode_sgext.py` 可离线还原。见 `XSGEXT_ANALYSIS.md`。
-- **纯服务端模式启动**：app 协议 + unidbg 签名 + `login.transport=http` + **`image.transport=http`**（bridge 在线时必须显式指定，否则图搜自动走原生栈），沿用 `target/live-profile.json` 画像与 `target/login-session.json` 会话；`/api/health` UP（signBackend=unidbg、protocol=app），`/api/image_search/status` 显示 `app-forced + unidbg`。启动参数与 k8s `APP_ARGS` 见 `deploy/README.md`。
+- **纯服务端模式启动**：app 协议 + unidbg 签名 + `login.transport=http` + **`image.transport=http`**（bridge 在线时必须显式指定，否则图搜自动走原生栈），设备画像使用集中配置；登录态仅驻留 JVM 内存，每次重启都从未登录状态开始，不恢复旧会话。`/api/health` UP（signBackend=unidbg、protocol=app），`/api/image_search/status` 显示 `app-forced + unidbg`。启动参数与 k8s `APP_ARGS` 见 `deploy/README.md`。
 
 ### 2026-12-03（原生拍立淘 / 本地识图 / 工程整理）
 - **原生拍立淘**：请求链按 `tb.pft.c → ImageSearchMtopUtil.s/j/h` 迁入 Java，acs app 网关接受签名；扫码登录成功后图搜返回真实商品（两类图片各 2 页、20 条/页、ID 交集 0）。当前阻塞为有效登录 Cookie（`USER_VALIDATE`）。见 `IMAGE_SEARCH_NATIVE.md`。

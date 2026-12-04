@@ -5,7 +5,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import javax.annotation.PostConstruct;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,12 +32,6 @@ public class MtopTokenManager {
     public static final String CK_TOKEN = "_m_h5_tk";
     public static final String CK_TOKEN_ENC = "_m_h5_tk_enc";
 
-    @Value("${mtop.token:}")
-    private String injectedToken;
-
-    @Value("${mtop.cookie:}")
-    private String injectedCookie;
-
     @Value("${mtop.token-ttl-seconds:600}")
     private long ttlSeconds;
 
@@ -50,17 +43,6 @@ public class MtopTokenManager {
     private volatile String source = "none"; // none / handshake / injected
     private volatile long obtainedAt;
     private volatile int handshakes;
-
-    @PostConstruct
-    public void init() {
-        if (notEmpty(injectedCookie)) {
-            applyInjected(null, injectedCookie);
-            log.info("MTOP 凭据已注入(配置): source=injected, token={}", mask(token));
-        } else if (notEmpty(injectedToken)) {
-            applyInjected(injectedToken, null);
-            log.info("MTOP token 已注入(配置): token={}", mask(token));
-        }
-    }
 
     /** 返回当前可用于计算 H5 sign 的 token，可能为 null（尚未握手） */
     public String token() {
@@ -115,7 +97,7 @@ public class MtopTokenManager {
         return tokenChanged;
     }
 
-    /** 请求级 / 配置级注入用户自持的合法凭据（BYO） */
+    /** 运行期间注入凭据，仅驻留当前进程内存；不支持启动配置恢复。 */
     public void applyInjected(String tk, String ck) {
         synchronized (lock) {
             if (notEmpty(ck)) {
