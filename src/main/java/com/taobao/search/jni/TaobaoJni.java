@@ -9,6 +9,8 @@ import com.github.unidbg.linux.android.dvm.wrapper.DvmBoolean;
 import com.github.unidbg.linux.android.dvm.wrapper.DvmInteger;
 import com.github.unidbg.linux.android.dvm.wrapper.DvmLong;
 
+import java.util.Arrays;
+
 /**
  * SecurityGuard (libsgmain) 补环境 JNI。
  * 复刻开源 unidbg-server 的 DouyinJniNext 写法：对 SO 回调上来的 Java 方法逐一补返回值。
@@ -94,6 +96,13 @@ public class TaobaoJni extends AbstractJni {
         deviceAndroidId = androidId == null ? "" : androidId;
     }
 
+    // 简单场景：用 char[] 填充
+    private static String repeat(char c, int count) {
+        char[] arr = new char[count];
+        Arrays.fill(arr, c);
+        return new String(arr);
+    }
+
     /**
      * DeviceInfoCapturer.doCommandForString 命令号表（来源：libsgmain.so 内
      * classes.dex jadx 反编译 DeviceInfoCapturer.java / C0113 / C0114 / C0119 / C0120）。
@@ -103,7 +112,7 @@ public class TaobaoJni extends AbstractJni {
             System.out.println("[DEVINFO_STR] cmd=" + cmd);
         }
         if (Boolean.getBoolean("sg.pad.deviceinfo") && cmd >= 0 && cmd <= 36) {
-            return "X".repeat(200);
+            return repeat('X', 200);
         }
         switch (cmd) {
             case 0:    return "1";
