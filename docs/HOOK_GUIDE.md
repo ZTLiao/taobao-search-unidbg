@@ -1,8 +1,14 @@
 # unidbg 补环境指南（开启真实签名）
 
+> 记录日期：2026-12-04　|　状态：历史记录（结论仍有效，最新结论见 §28、§44）
+> 一句话结论：补环境研究日志；2026-12-04 登录签名层已通过（419），x-sgext 来源锁定 SG native 内部缓存。
+
 > **文档与清理说明（2026-11-24）**：本文是完整的逆向研究日志，记录了从 frida 注入、gadget 重打包、IDA 静态分析到 unidbg 引擎、native 网络栈的全过程和结论。**其中引用的一次性研究脚本/探针（frida hook、IDA 分析、gadget、tnet/H2/原生TLS 探针等）已在项目清理中移除**，仅保留结论与关键代码片段供追溯。这些历史引用是当时的研究记录，不表示文件仍存在。
 >
-> 项目当前可直接使用的部分见 [`README.md`](../README.md)：生产代码在 `src/main/`，有效回归探针为 `WatchcatRegression`（文本搜索静态 CDN）、`SignContextTest`、`SignEngineRegression`、`DeviceSpoofRegression`。核心结论（§28）指出：纯 unidbg 客户端无法初始化 UMID/AMDC native 状态，文本搜索走 watchcat 静态 CDN 已打通，图片搜索仍需有效会话凭据或真机 native 态。
+> 项目当前可直接使用的部分见 [`README.md`](../README.md)：生产代码在 `src/main/`，回归/诊断探针在
+> `src/test/java/com/taobao/search/probe/` 与 `src/test/java/com/taobao/search/sign/`（`Sg*ProbeTest` 系列）。
+> 核心结论见 §28（UMID/AMDC native 状态）与 §44（2026-12-04 登录签名层已通过、x-sgext 来源）；
+> 文本搜索走 watchcat 静态 CDN 已打通，图片搜索仍需有效会话凭据或真机 native 态。
 
 本工程的 `unidbg` 签名后端复刻开源 unidbg-server 的扩展方式，但目标 SO 换成了淘宝的 `libsgmain`（阿里 SecurityGuard）。这类 SO 是加固/强混淆库，完整补环境工作量远大于普通 SO。本指南说明如何推进。
 
@@ -2064,3 +2070,39 @@ x-page-name=com.taobao.tao.welcome.Welcome, user-agent=MTOPSDK/3.1.1.7 ...
 
 - 随后设备 `192.168.13.1:38605` 恢复为 device；启动 App 和 frida-server，bridge 用本地 9191 端口。原有 `/api/sign/jnic` 手构 Object[] 触发 Frida `$borrowClassHandle` 报错，不可用；改为在 `rpc_sign.js` 调用 App 自带的 `SecurityGuardManagerWraper.getSecurityBodyOpen(t, appKey)`，导出 `loginWua`，bridge 暴露 `/api/login/wua`，RpcMtopSigner.wua 改为调用此端点。
 - **实测** POST `/api/login/wua` HTTP 200，返回当次 t 和 `FKr2_...` 的真机 WUA（非离线快照）；未触发 smssend 或 smslogin。`mvn -o -q -DskipTests test-compile`、`LoginGroundTruthRegression`、node --check JS、Python py_compile 均 PASS。完整登录仍需用户本人合法手机号/验证码与网关放行，不是本次通过 WUA 就宣称成功。
+
+## 44. 2026-12-04：登录签名层通过（419）+ x-sgext 来源锁定
+
+本节是补环境研究的最新结论；详细二进制格式与追踪计划见 [XSGEXT_ANALYSIS.md](XSGEXT_ANALYSIS.md)，登录侧执行记录见 [LOGIN_SERVER_PORT.md](LOGIN_SERVER_PORT.md)。
+
+### 44.1 登录请求形态修正（rpc 与 unidbg 共用）
+
+长期停在 `ILEGEL_SIGN` 的根因不是 sgext 长度，而是请求形态。修正五项：
+
+1. `x-mini-wua` 只放 form，不再发同名 HTTP header；
+2. `x-pv` header 省略（form 的 `pv` 照常发）；
+3. profile 快照不得覆盖当次签名的 `x-sgext` / `x-mini-wua`；
+4. 登录 `appKey` 固定 `21646297`，`m-pv` 跟随 form `pv`；
+5. `loginInfo` 使用登录 SDK 身份（`login-utdid/device-id/umid/apdId`），与 Mtop 头身份分离。
+
+修正后纯 HTTP + 真机 70102 重签、纯服务端 unidbg 两条路径**都从 `ILEGEL_SIGN` 进入 `USER_VALIDATE`（419）**：签名层通过，剩余是网关风控/账号验证，不是补环境失败。
+
+### 44.2 x-sgext 来源锁定：SG native 内部采集
+
+格式已还原：`0x24` magic + 字段数 + 16B nonce + 从 byte 31 起用 `(b2^0x23, b3^0x31)` 双字节 XOR 的记录表（工具 `tools/decode_sgext.py`）。真机 20 字段含网络 MAC/IP/DNS，unidbg 19 字段且缺 MAC。
+
+70102 期间全量 JNI 追踪只有 `getPackageName/getFilesDir/ClassLoader`，其余读写 native 缓存
+（`files/0a231bd8575dcf72.txt`、`app_SGLib/.sf/.uf_wk`）。因此以下 Java 侧尝试均无效（sgext 恒为 420）：
+`DeviceInfoCapturerFull` 全命令填充、`getInstalledPackages` 200 条、`/system/build.prop` 映射、
+70603 注入 SensorEvent、真机 10503 注入完整 `ut-uf-factors`；同步 `app_SGLib` +
+`-Dsg.rootfs=true` 只能产出 `x-gst`，不改变 sgext。结论：**补 Java DeviceInfo 不会提升 sgext**，
+下一步应补 native 网络采集字段。
+
+### 44.3 本轮工具与测试
+
+- `tools/decode_sgext.py`：离线还原 sgext 头部 key 与字段记录。
+- `tools/sync_sg_state.py`：把真机 `app_SGLib` 状态同步到 unidbg rootfs（默认跳过 `*.lock`）。
+- `src/test/java/com/taobao/search/sign/Sg*ProbeTest`（12 个）：70102 参数、sgext 矩阵/重复、
+  WUA/UT factors、SG 存储与 JNI trace 等回归。
+- 纯服务端启动须显式 `--image.transport=http`，否则本机 frida bridge 在线时图搜会自动走原生栈；
+  启动参数与 k8s `APP_ARGS` 见 [`deploy/README.md`](../deploy/README.md)。

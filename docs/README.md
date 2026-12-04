@@ -1,5 +1,8 @@
 # 文档索引与规范
 
+> 记录日期：2026-12-04　|　状态：文档索引（持续维护）
+> 一句话结论：收录 19 篇主题文档的分类、状态术语与写作约定；新增文档须同步加入本索引与根目录 README。
+
 本目录收录项目的逆向分析、实现说明、实测记录与调研结论。根目录 [`README.md`](../README.md) 是工程总览；本文是文档层的导航与写作约定。
 
 ## 一、文档分类
@@ -8,12 +11,12 @@
 
 | 前缀 | 类别 | 含义 | 示例 |
 |---|---|---|---|
-| `CHAIN_` / `HOOK_` / `UNIDBG_` | 逆向与研究 | 链路分析、补环境日志、方法边界 | `CHAIN_ANALYSIS.md`、`HOOK_GUIDE.md` |
+| `CHAIN_` / `HOOK_` / `UNIDBG_` / `XSGEXT_` | 逆向与研究 | 链路分析、补环境日志、方法边界、二进制格式 | `CHAIN_ANALYSIS.md`、`HOOK_GUIDE.md`、`XSGEXT_ANALYSIS.md` |
 | `TOKEN_` / `DEVICE_` | 核心机制 | 签名握手、设备身份等可复用机制 | `TOKEN_HANDSHAKE.md`、`DEVICE_PROFILE.md` |
 | `IMAGE_` / `LOCAL_VISUAL_` | 搜索实现 | 图搜链路、取数路线、本地识图 | `IMAGE_SEARCH_NATIVE.md` |
 | `LOGIN_` / `OVERSEAS_` / `MAINLAND_` / `TAOBAO_` | 会话与实测 | 登录流程、号码与供应商实测 | `LOGIN_SERVER_PORT.md`、`MAINLAND_SMS_LOGIN.md` |
 
-## 二、文档清单（18 篇）
+## 二、文档清单（19 篇）
 
 ### 核心机制（先看这些）
 | 文档 | 主题 | 状态 |
@@ -26,7 +29,8 @@
 | 文档 | 主题 | 状态 |
 |---|---|---|
 | [`CHAIN_ANALYSIS.md`](CHAIN_ANALYSIS.md) | 首页搜索 / 拍立淘 smali 链路逆向 | 静态分析 |
-| [`HOOK_GUIDE.md`](HOOK_GUIDE.md) | unidbg 补环境完整研究日志（§28 为当前结论） | 历史记录，结论仍有效 |
+| [`HOOK_GUIDE.md`](HOOK_GUIDE.md) | unidbg 补环境完整研究日志（§28、§44 为当前结论） | 历史记录，结论仍有效 |
+| [`XSGEXT_ANALYSIS.md`](XSGEXT_ANALYSIS.md) | x-sgext 二进制格式、数据来源与追踪计划 | 二进制分析 + 追踪方案（2026-12-04） |
 
 ### 搜索实现与取数
 | 文档 | 主题 | 状态 |
@@ -74,6 +78,7 @@
 | 实测记录 | 真机/网关实测，通常附带明确的未验收边界 |
 | 调研 | 外部资料核验，未在本项目验证 |
 | 历史记录 | 研究日志，结论仍有效但部分引用的脚本已清理 |
+| 二进制分析 | 对抓取样本的格式还原与来源判定，附离线工具 |
 | 方案决策 | 判断与建议，尚未完成验收 |
 
 ## 五、维护检查清单

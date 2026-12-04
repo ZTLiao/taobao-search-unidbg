@@ -19,7 +19,7 @@ java -jar target/taobao-search-unidbg-1.0.0.jar \
   --mtop.ttid=231200@taobao_android_10.69.10 \
   --search.sign-backend=unidbg --search.sign-fallback=true \
   --login.sign-backend=unidbg --login.transport=http \
-  --image.provider=mtop --image.sign-backend=unidbg \
+  --image.provider=mtop --image.sign-backend=unidbg --image.transport=http \
   --unidbg.enabled=true \
   --image.allowed-dir=/tmp/tb_img \
   --login.persist=true --login.state-file=target/login-session.json
@@ -52,9 +52,10 @@ curl -X POST http://127.0.0.1:9090/api/search \
 ```
 
 > 说明：默认 `mtop.protocol=app` + `search.sign-backend=unidbg`，走 acs app 网关和本地私有签名。
-> `login.transport` 固定为 `http`（native 依赖 frida bridge）。真实业务接口仍可能返回网关风控
-> （`RISK_CONTROL` / `USER_VALIDATE`），这是服务端策略结果，不是部署故障；
-> 判断部署是否正常以 `/api/health` 返回 `status: UP` 为准。
+> `login.transport` 与 `image.transport` 都固定为 `http`（`native` 依赖 frida bridge；图搜默认 `auto`
+> 在 bridge 在线时会自动改走原生栈，不再是纯服务端）。真实业务接口仍可能返回网关风控
+> （`RISK_CONTROL` / `USER_VALIDATE`）：`USER_VALIDATE`（419）表示签名层已通过，这是服务端策略结果，
+> 不是部署故障；判断部署是否正常以 `/api/health` 返回 `status: UP` 为准。
 
 ## 二、运行模式与启动参数
 
@@ -63,7 +64,7 @@ curl -X POST http://127.0.0.1:9090/api/search \
 
 | 模式 | 用途 | 前置条件 | 核心参数 |
 |---|---|---|---|
-| **app / unidbg**（默认） | acs app 网关 + 本地私有签名，登录/图搜能力最完整 | 无（APK/SO 随包） | `--mtop.protocol=app --mtop.gateway=https://acs.m.taobao.com/gw/ --mtop.app-key=21646297 --search.sign-backend=unidbg --login.sign-backend=unidbg --unidbg.enabled=true --login.transport=http` |
+| **app / unidbg**（默认） | acs app 网关 + 本地私有签名，登录/图搜能力最完整 | 无（APK/SO 随包） | `--mtop.protocol=app --mtop.gateway=https://acs.m.taobao.com/gw/ --mtop.app-key=21646297 --search.sign-backend=unidbg --login.sign-backend=unidbg --unidbg.enabled=true --login.transport=http --image.transport=http` |
 | **h5** | 协议握手、health / suggest 联调 | 无 | `--search.sign-backend=h5 --mtop.protocol=h5` |
 | **rpc** | 真机签名，真正过签名层（登录/图搜） | 先启动 `tools/frida_rpc_bridge.py --port 9091` | `--search.sign-backend=rpc --sign.rpc.url=http://<bridge>:9091/api/sign --login.sign-backend=rpc --mtop.protocol=app --mtop.gateway=https://acs.m.taobao.com/gw/ --mtop.app-key=21646297 --mtop.ttid=231200@taobao_android_10.69.10` |
 | **native** | 真机原生 Mtop 栈搜图 | 先启动 frida bridge | `--mtop.protocol=native --sign.rpc.native-search-url=http://<bridge>:9091/api/search/native` |
@@ -96,7 +97,8 @@ kubectl -n taobao-search rollout restart deploy/taobao-search-unidbg
 ```
 
 > 注意：rpc / native / app-business 模式依赖集群外的 frida 桥接或探针服务，本清单**不包含**这些 sidecar。
-> 需要在集群内部署对应服务并让 URL 可达（或用 Secret 注入地址）。若只验证部署链路，保持默认 h5 模式即可。
+> 需要在集群内部署对应服务并让 URL 可达（或用 Secret 注入地址）。若只验证部署链路，保持默认
+> app / unidbg 模式即可（无需任何外部服务）。
 
 ## 三、Docker 镜像
 
@@ -124,7 +126,7 @@ docker run --rm -p 9090:9090 \
 | 文件 | 资源 |
 |---|---|
 | `00-namespace.yaml` | Namespace `taobao-search` |
-| `01-configmap.yaml` | 非敏感配置（`application.yaml`） |
+| `01-configmap.yaml` | 启动参数 `APP_ARGS` + 非敏感配置（`application.yaml`） |
 | `02-secret.yaml` | 凭据占位（Cookie / token / RPC 地址） |
 | `03-deployment.yaml` | Deployment：探针、资源限制、卷挂载 |
 | `04-service.yaml` | ClusterIP Service，端口 9090 |
@@ -180,8 +182,27 @@ kubectl -n kube-system get deploy metrics-server
 - **凭据**：一律走 Secret 或运行参数注入，不写入镜像或 ConfigMap。
 - **HPA**：单副本起步；若集群无 metrics-server，先删除 `06-hpa.yaml` 和 kustomization 中对应条目。
 
-## 六、已知边界
+## 六、2026-12-04 纯服务端模式实测记录
 
-- 本工程不提供风控绕过；网关 `RISK_CONTROL` / `USER_VALIDATE` 是服务端策略结果。
+在 9090 以 app / unidbg 模式启动（关键参数见「一、本地手动测试」），并显式加上
+`--image.transport=http`：本机 frida bridge 在 9191 在线时，图搜默认 `auto` 会自动改走原生栈，
+只有显式 `http` 才是纯服务端。沿用 `target/live-profile.json` 设备画像与 `target/login-session.json` 会话。
+
+| 端点 | 实测结果 |
+|---|---|
+| `/api/health` | `status: UP`，`signBackend=unidbg`、`protocol=app`、`appKey=21646297`、`unidbgEnabled=true` |
+| `/api/login/status` | 已有 Cookie，但 `sessionVerified=false`（需真实业务请求复核） |
+| `/api/image_search/status` | `app-forced` + `unidbg` |
+
+登录侧同日修正请求形态后（`x-mini-wua` 只发 form、`x-pv` header 省略、profile 快照不覆盖当次
+`sgext`/`miniWua` 等），rpc 与 unidbg 两条纯 HTTP 路径都从 `ILEGEL_SIGN` 进入 `USER_VALIDATE`（419）：
+**签名层已通过**，剩余是账号/风控验证。详见 `docs/LOGIN_SERVER_PORT.md`、`docs/XSGEXT_ANALYSIS.md`。
+
+## 七、已知边界
+
+- 本工程不提供风控绕过；网关 `RISK_CONTROL` / `USER_VALIDATE`（419）是服务端策略结果，
+  419 表示签名层已通过而非部署故障。
 - 真机相关能力（原生搜图、Frida RPC 签名）需要额外桥接服务，不在本镜像内；
-  默认镜像提供的是 h5 握手 + 可插拔签名后端的基础能力。
+  默认镜像提供的是 app / unidbg 纯服务端基础能力（随包 APK/SO，无需桥接）。
+- 日志与会话文件（如 `target/pure-server.log`、`target/login-session.json`）位于 `target/`，
+  属忽略目录；容器中使用 `emptyDir` 挂载 `/app/target`，重启后会话不保留。

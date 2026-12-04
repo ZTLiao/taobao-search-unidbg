@@ -1,7 +1,7 @@
 # 将 App 登录流程迁移到服务端：执行状态与边界
 
-> 记录日期：2026-12-03　|　状态：执行记录
-> 一句话结论：登录业务逻辑可重写到服务端，真机原生栈扫码登录与图搜已验收；原生图搜最新实现见 `IMAGE_SEARCH_NATIVE.md`。
+> 记录日期：2026-12-04　|　状态：执行记录
+> 一句话结论：登录业务逻辑可重写到服务端，真机原生栈扫码登录与图搜已验收；2026-12-04 修正请求形态后 rpc/unidbg 两条纯 HTTP 路径签名层均通过（419），剩余为风控验证。原生图搜最新实现见 `IMAGE_SEARCH_NATIVE.md`。
 
 ## 是否可行
 
@@ -203,7 +203,9 @@ unidbg: x-sgext=380  x-mini-wua=101
   3. profile 快照不再覆盖当次 `x-sgext`/`x-mini-wua`；
   4. 登录 appKey 固定 `21646297`，`m-pv` 跟随 form `pv`；
   5. `loginInfo` 身份与 Mtop 头身份分离（登录 SDK utdid/deviceId/umid/apdId）。
-- 仍未通过的是 unidbg 签名路径；其 sgext 缺网络字段（MAC/IP/DNS），需继续补 native 采集。
+- rpc 与 unidbg 两条路径的签名层都已通过，419 属于网关风控/账号验证，不是补环境失败。
+- unidbg 的 sgext 仍缺网络字段（MAC/IP/DNS），是设备指纹保真度问题，不影响当前签名校验；
+  继续补 native 采集的优先级见 [XSGEXT_ANALYSIS.md](XSGEXT_ANALYSIS.md)。
 
 真机 native 流程本轮已实测：prelogin `SUCCESS`、QR `SUCCESS`、登录态图搜返回真实商品。
 

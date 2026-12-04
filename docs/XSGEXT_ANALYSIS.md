@@ -1,6 +1,9 @@
 # x-sgext 组成分析与追踪计划
 
-目标：把 unidbg 的 `x-sgext` 从固定 420 字符提升到真机 944–1036 字符的熵水平，再重测登录签名。
+> 记录日期：2026-12-04　|　状态：二进制分析 + 追踪方案
+> 一句话结论：格式已还原、来源锁定 SG native 内部缓存；登录签名层已随请求形态修正通过（419），sgext 仅剩设备指纹保真度问题。
+
+目标：把 unidbg 的 `x-sgext` 从固定 420 字符提升到真机 944–1036 字符的熵水平，进一步逼近设备指纹保真度（登录签名层已在 2026-12-04 通过，见下方「登录链路对照」）。
 
 ## 已确认事实
 
@@ -77,16 +80,19 @@ JNI 全量追踪证明 70102 几乎不调用 DeviceInfo/PackageManager，而是�
    DHCP IP/gateway/DNS、`/sys/class/net` 与 `/proc/net` 映射，再比对 sgext 字段增长。
 2. 让 70102 读到真实 `ut-uf-factors` 分页 KV：抓取 `0a231bd8575dcf72.txt` 的页写
    （pwrite64 offset+data），在 rootfs 预置可读 DB。
-3. 用真实手机号复测 rpc 路径的 419：完成一次 App 内验证后，把 punisher Cookie 回填，
-   观察是否能直接下发短信。
-4. 把 rpc 的“正确请求形态”同步到 unidbg 发送层（同样不发 `x-mini-wua`/`x-pv` header），
-   避免把已经解决的形态问题带进纯服务端。
+3. 用真实手机号复测 rpc / unidbg 两条路径的 419：完成一次 App 内验证后，把 punisher Cookie 回填，
+   观察是否能直接下发短信。这是**风控/账号验证**验收，不是签名层复测。
+4. ~~把 rpc 的“正确请求形态”同步到 unidbg 发送层~~ **已完成**：unidbg 路径同样不发
+   `x-mini-wua`/`x-pv` header，已从 `ILEGEL_SIGN` 进入 `USER_VALIDATE`（419），见「登录链路对照」。
 
 ## 当前工具
 
 - bridge：`GET /trace-start`、`GET /trace-stop`、`GET /trace`、`GET /debug/replaySuccess`
 - `tools/frida/rpc_sign.js`：`installCmdTrace`、`attachNative70102`、`sign70102`
 - `tools/decode_sgext.py`：离线还原 sgext 头部 key 与字段记录
+  （`python tools/decode_sgext.py target/real-sgext-3.bin`）
+- `tools/sync_sg_state.py`：把真机 `app_SGLib` 状态目录同步到 unidbg rootfs，用于让 10103 初始化
+  读到真实 SG 状态文件（默认跳过 `*.lock`；可产出 `x-gst`，但不改变 sgext 长度）
 - 样本：`target/real-sgext.bin`、`target/unidbg-sgext.bin`、`target/real-sgext-3.bin`
 
 ## 已知阻碍

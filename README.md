@@ -19,7 +19,7 @@
 
 ## 文档索引
 
-全部 18 篇文档的分类、状态术语与写作约定见 [`docs/README.md`](docs/README.md)。
+全部 19 篇文档的分类、状态术语与写作约定见 [`docs/README.md`](docs/README.md)。
 
 | 文档 | 主题 | 性质 |
 |---|---|---|
@@ -33,8 +33,9 @@
 | [`docs/LOGIN_SERVER_PORT.md`](docs/LOGIN_SERVER_PORT.md) | **App 登录迁移服务端的分层方案、代码修正与真机原生栈验收** | 执行记录 |
 | [`docs/LOGIN_OBSERVATION.md`](docs/LOGIN_OBSERVATION.md) | 本人真机登录只读观察记录 | 观察记录 |
 | [`docs/DEVICE_PROFILE.md`](docs/DEVICE_PROFILE.md) | **模拟设备身份统一配置、生成与优先级** | 实现 + 配置说明 |
-| [`docs/XSGEXT_ANALYSIS.md`](docs/XSGEXT_ANALYSIS.md) | **x-sgext 二进制格式、来源分析与追踪计划** | 二进制分析 + 追踪方案 |
+| [`docs/XSGEXT_ANALYSIS.md`](docs/XSGEXT_ANALYSIS.md) | **x-sgext 二进制格式、来源分析与追踪计划（2026-12-04）** | 二进制分析 + 追踪方案 |
 | [`tools/decode_sgext.py`](tools/decode_sgext.py) | **x-sgext 离线解析工具** | 诊断脚本 |
+| [`tools/sync_sg_state.py`](tools/sync_sg_state.py) | **把真机 `app_SGLib` 状态同步到 unidbg rootfs** | 诊断脚本 |
 | [`docs/IMAGE_BUSINESS_PROBE.md`](docs/IMAGE_BUSINESS_PROBE.md) | App 图片业务链验证（尚未完成真实商品验收） | 实测记录 |
 | [`docs/IMAGE_SEARCH_ROUTES.md`](docs/IMAGE_SEARCH_ROUTES.md) | PC 网页搜图实测、第三方接口与相似款路线取舍（2026-12-03） | 调研 + 实测 |
 | [`docs/IMAGE_SEARCH_WEB_RESEARCH.md`](docs/IMAGE_SEARCH_WEB_RESEARCH.md) | 国内外 25 份公开资料、官方淘宝联盟版、GitHub 源码与第三方搜图核验（2026-12-03） | 文档/源码核验 + 网页实测 |
@@ -264,6 +265,11 @@ curl -X POST http://127.0.0.1:9090/api/search \
 
 ## 七、验证记录
 
+### 2026-12-04（x-sgext 格式还原 / 登录请求形态修复 / 纯服务端模式）
+- **登录请求形态修复**：`x-mini-wua` 只放 form 不发同名 header，`x-pv` header 省略，profile 快照不覆盖当次 `x-sgext`/`x-mini-wua`；登录 `appKey` 固定 `21646297`、`m-pv` 跟随 form `pv`、`loginInfo` 与 Mtop 头身份分离。修复后纯 HTTP rpc 与纯服务端 unidbg 两条路径均从 `ILEGEL_SIGN` 推进到 `USER_VALIDATE`（419），**签名层通过**，剩余为风控验证。见 `LOGIN_SERVER_PORT.md`、`XSGEXT_ANALYSIS.md`。
+- **x-sgext 二进制格式还原**：magic `0x24` + 字段数 + 16B nonce + 从 byte 31 起双字节 XOR 的记录表；真机 20 字段含网络 MAC/IP/DNS，unidbg 19 字段且缺 MAC。JNI 追踪证实 70102 主要读 native 缓存（`0a231bd8575dcf72.txt`、`app_SGLib/.sf/.uf_wk`），补 Java DeviceInfo 无效。工具 `tools/decode_sgext.py` 可离线还原。见 `XSGEXT_ANALYSIS.md`。
+- **纯服务端模式启动**：app 协议 + unidbg 签名 + `login.transport=http` + **`image.transport=http`**（bridge 在线时必须显式指定，否则图搜自动走原生栈），沿用 `target/live-profile.json` 画像与 `target/login-session.json` 会话；`/api/health` UP（signBackend=unidbg、protocol=app），`/api/image_search/status` 显示 `app-forced + unidbg`。启动参数与 k8s `APP_ARGS` 见 `deploy/README.md`。
+
 ### 2026-12-03（原生拍立淘 / 本地识图 / 工程整理）
 - **原生拍立淘**：请求链按 `tb.pft.c → ImageSearchMtopUtil.s/j/h` 迁入 Java，acs app 网关接受签名；扫码登录成功后图搜返回真实商品（两类图片各 2 页、20 条/页、ID 交集 0）。当前阻塞为有效登录 Cookie（`USER_VALIDATE`）。见 `IMAGE_SEARCH_NATIVE.md`。
 - **本地识图**：181 张淘宝快照图库 + Chinese-CLIP 向量检索已打通至 Java API 与上传页面，端到端实测通过；不覆盖全站实时结果。见 `LOCAL_VISUAL_SEARCH.md`。
@@ -306,13 +312,13 @@ curl -X POST http://127.0.0.1:9090/api/search \
 
 2026-12-03 做过一次深度清洗，只保留关键可用代码与文档：
 
-- **保留**：`src/main/` 全部生产代码、12 个 JUnit 测试（`mvn test` 实际执行）、10 个回归/诊断探针、18 篇文档、`tools/` 中文档引用的可运行脚本、`target/visual-search/model`（721MB 运行时模型）及文档引用的实测证据目录。
+- **保留**：`src/main/` 全部生产代码、12 个 JUnit 测试（`mvn test` 实际执行）、10 个回归/诊断探针、18 篇文档（2026-12-04 新增 `XSGEXT_ANALYSIS.md` 后为 19 篇）、`tools/` 中文档引用的可运行脚本、`target/visual-search/model`（721MB 运行时模型）及文档引用的实测证据目录。
 - **已删除**：11 个一次性探索探针（`Login*Probe`、`Sign*Probe/Verification`、`SmsLoginProbe`、`UmidChainProbe`、`WuaJniTrace` 等）、34 个文档中无引用的一次性研究脚本（capture / hook / trigger / quackr / sms / IDA dump 等）、IDA 分析库与测试 SO、Python 缓存、零字节占位图、可再生构建产物（`classes/`、`test-classes/`、`maven-*`、`jna-tmp/`）。
 - 所有删除文件均在 commit `22cc666` 中，可用 `git checkout HEAD -- <path>` 恢复；离线备份与完整清单见工作区外的 `taobao-cleanup-backup-20261203/DELETE_MANIFEST.md`。
 - `.idea/` 与 `.workbuddy/` 已在 commit `11d0b0f` 从 Git 移除但本地保留；忽略规则见 `.gitignore`。
 - 清洗后 `mvn test` 全绿（10 个测试类、53 项断言），文档内所有本地链接有效。
 
-**文档维护：** 19 篇文档（含 `docs/README.md`）的分类、状态术语与写作约定集中在 [`docs/README.md`](docs/README.md)；新增文档须同步加入该索引与本文索引表，并在标题下标注日期与状态。
+**文档维护：** 20 篇文档（19 篇主题文档 + `docs/README.md` 索引）的分类、状态术语与写作约定集中在 [`docs/README.md`](docs/README.md)；新增文档须同步加入该索引与本文索引表，并在标题下标注日期与状态。
 
 **维护约定：**
 

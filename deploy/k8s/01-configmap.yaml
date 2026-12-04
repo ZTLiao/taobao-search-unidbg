@@ -7,6 +7,7 @@ data:
   # ===== Spring Boot 启动参数（等价于 java -jar ... --key=value）=====
   # 默认 app 模式：acs app 网关 + 本地 unidbg 私有签名（随包 APK/SO，无需外部桥接）。
   # 注意：login.transport 必须是 http；native 依赖 frida bridge 的 /api/search/native。
+  # 注意：image.transport 必须是 http；默认 auto 在 bridge 在线时会自动走原生栈，不再是纯服务端。
   # 切换模式见 deploy/README.md「运行模式与启动参数」，改这里后 rollout restart。
   APP_ARGS: >-
     --server.port=9090
@@ -20,6 +21,7 @@ data:
     --login.transport=http
     --image.provider=mtop
     --image.sign-backend=unidbg
+    --image.transport=http
     --unidbg.enabled=true
     --image.allowed-dir=/tmp/tb_img
     --login.persist=true
