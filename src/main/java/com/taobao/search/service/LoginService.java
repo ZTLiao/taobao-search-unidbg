@@ -5,6 +5,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.taobao.search.config.DeviceProfileService;
 import com.taobao.search.config.TaobaoConstants;
 import com.taobao.search.login.ClientLoginRequest;
+import com.taobao.search.login.LoginChainTrace;
 import com.taobao.search.login.LoginPhone;
 import com.taobao.search.login.PasswordCipher;
 import com.taobao.search.login.RealDeviceProfile;
@@ -50,7 +51,7 @@ public class LoginService {
     static final String V = "1.0";
     static final String API_SEND = "mtop.alibaba.havana.login.smssend";
     static final String API_LOGIN = "mtop.alibaba.havana.login.smslogin";
-    static final String API_PRELOGIN = "mtop.alibaba.havana.login.prelogininfo";
+    static final String API_PRELOGIN = "mtop.com.taobao.mloginService.prelogininfo";
     static final String API_LOGOUT_PRECHECK = "mtop.alibaba.havana.login.logout.precheck";
     static final String API_LOGOUT = "mtop.alibaba.havana.login.logout";
     static final String API_TOKEN_GET = "mtop.taobao.login.token.get";
@@ -178,10 +179,7 @@ public class LoginService {
     @Value("${login.lng:}")
     private String loginLng;
 
-    /**
-     * x-umt 来源：native=使用 SG 70102 产出的 token；config=强制替换为 mtop.umt 真机快照，
-     * 使 x-umt / form umt / header umt / riskControlInfo.umidToken 四处严格同源。
-     */
+    /** 仅记录兼容配置标签；在线请求不允许用画像值覆盖 SG 当次 x-umt。 */
     @Value("${login.x-umt-source:native}")
     private String xUmtSource;
 
@@ -239,9 +237,16 @@ public class LoginService {
         m.put("historicalMiniWuaInjection", false);
         m.put("dynamicProfileFallback", false);
         m.put("gateway", gateway);
+        m.put("chainTraceEndpoint", "/api/login/trace");
         m.put("device", deviceProfile == null ? Collections.emptyMap() : deviceProfile.status());
         m.put("smsSuccessCriteria", "2xx + SUCCESS + code=3000 + actionType=SUCCESS + smsSid；手机收件另行确认");
         return m;
+    }
+
+    /** Runs SG UMID initialization and a local signer probe; no MTOP, bridge, RPC, or SMS call. */
+    public Map<String, Object> probeNativeUmid() {
+        prepareSigner();
+        return signerRouter.nativeUmidStatus(signBackend);
     }
 
     /** 移动端 UA：模拟量产 Xiaomi 10.69.10，避免暴露模拟器/PC 形态 */
@@ -322,6 +327,8 @@ public class LoginService {
             if (notEmpty(p.loginDeviceId)) d.deviceId = p.loginDeviceId;
             if (notEmpty(p.loginUmid)) d.umidToken = p.loginUmid;
         }
+        String nativeUmt = signerRouter.nativeUmt(signBackend);
+        if (notEmpty(nativeUmt)) d.umidToken = nativeUmt;
         if (notEmpty(loginUtdid)) d.utdid = loginUtdid;
         if (notEmpty(loginDeviceId)) d.deviceId = loginDeviceId;
         if (notEmpty(loginUmid)) d.umidToken = loginUmid;
@@ -404,16 +411,33 @@ public class LoginService {
         return new ClientLoginRequest.Wua(value, ts);
     }
 
+    /** RPSDK.getDeviceInfo 的 scanfaceWua；非 unidbg 后端回退为普通 WUA。 */
+    private ClientLoginRequest.Wua rpWua(long now, ClientLoginRequest.Device dev) {
+        String json = dev == null ? null : signerRouter.rpDeviceInfo(
+                signBackend, dev.deviceModel, dev.deviceBrand,
+                dev.osVersion == null || dev.osVersion.isEmpty() ? "14" : dev.osVersion);
+        return notEmpty(json) ? new ClientLoginRequest.Wua(json, String.valueOf(now)) : wua(now);
+    }
+
     /** 登录页前置探测：App 在发码前调用 prelogininfo；失败不阻断短信发送。 */
     public LoginResult prelogin(String phone, String phoneCode, String countryCode) {
         LoginPhone target = LoginPhone.parse(phone, phoneCode, countryCode);
         long now = System.currentTimeMillis();
         String trace = "pre_" + now;
+        LoginChainTrace.begin(API_PRELOGIN);
+        ClientLoginRequest.Device dev = device();
         ClientLoginRequest.Wua w;
         ClientLoginRequest.Wua rp;
-        try { w = wua(now); rp = wua(System.currentTimeMillis()); }
-        catch (Exception e) { return localError(API_PRELOGIN, e); }
-        ClientLoginRequest.Device dev = device();
+        try { w = wua(now); rp = rpWua(System.currentTimeMillis(), dev); }
+        catch (Exception e) {
+            LoginChainTrace.step("wua", LoginChainTrace.fieldsOf(
+                    "status", "FAILED", "reason", e.getMessage() == null ? "" : e.getMessage()));
+            LoginChainTrace.end("LOCAL_ERROR", 0);
+            return localError(API_PRELOGIN, e);
+        }
+        LoginChainTrace.step("wua", LoginChainTrace.fieldsOf(
+                "status", "OK", "wuaLen", LoginChainTrace.length(w.value),
+                "rpDeviceInfoLen", LoginChainTrace.length(rp.value)));
         signDeviceToken(dev, false, now);
         String data = ClientLoginRequest.preloginData(dev, now, trace, w, rp);
         LoginResult r = call(API_PRELOGIN, data, false, false, null, null);
@@ -427,9 +451,9 @@ public class LoginService {
         long now = System.currentTimeMillis();
         String trace = "pre_" + now;
         try {
-            ClientLoginRequest.Wua w = wua(now);
-            ClientLoginRequest.Wua rp = wua(System.currentTimeMillis());
             ClientLoginRequest.Device dev = device();
+            ClientLoginRequest.Wua w = wua(now);
+            ClientLoginRequest.Wua rp = rpWua(System.currentTimeMillis(), dev);
             signDeviceToken(dev, false, now);
             String data = ClientLoginRequest.preloginData(dev, now, trace, w, rp);
             JSONObject probe = JSON.parseObject(data);
@@ -454,9 +478,17 @@ public class LoginService {
         session.clearSmsChallenge();
         long now = System.currentTimeMillis();
         String trace = "sms_" + now;
+        LoginChainTrace.begin(API_SEND);
         ClientLoginRequest.Wua w;
         try { w = wua(now); }
-        catch (Exception e) { return localError(API_SEND, e); }
+        catch (Exception e) {
+            LoginChainTrace.step("wua", LoginChainTrace.fieldsOf(
+                    "status", "FAILED", "reason", e.getMessage() == null ? "" : e.getMessage()));
+            LoginChainTrace.end("LOCAL_ERROR", 0);
+            return localError(API_SEND, e);
+        }
+        LoginChainTrace.step("wua", LoginChainTrace.fieldsOf(
+                "status", "OK", "wuaLen", LoginChainTrace.length(w.value)));
         ClientLoginRequest.Device dev = device();
         signDeviceToken(dev, false, now);
         String data = ClientLoginRequest.sendData(dev, target.number, target.countryCode, target.phoneCode, now, trace, w, false);
@@ -481,11 +513,20 @@ public class LoginService {
         smsSid = session.resolveSmsSid(target.international(), smsSid);
         long now = System.currentTimeMillis();
         String trace = "sms_" + now;
+        LoginChainTrace.begin(API_LOGIN);
+        ClientLoginRequest.Device dev = device();
         ClientLoginRequest.Wua w;
         ClientLoginRequest.Wua rp;
-        try { w = wua(now); rp = wua(System.currentTimeMillis()); }
-        catch (Exception e) { return localError(API_LOGIN, e); }
-        ClientLoginRequest.Device dev = device();
+        try { w = wua(now); rp = rpWua(System.currentTimeMillis(), dev); }
+        catch (Exception e) {
+            LoginChainTrace.step("wua", LoginChainTrace.fieldsOf(
+                    "status", "FAILED", "reason", e.getMessage() == null ? "" : e.getMessage()));
+            LoginChainTrace.end("LOCAL_ERROR", 0);
+            return localError(API_LOGIN, e);
+        }
+        LoginChainTrace.step("wua", LoginChainTrace.fieldsOf(
+                "status", "OK", "wuaLen", LoginChainTrace.length(w.value),
+                "rpDeviceInfoLen", LoginChainTrace.length(rp.value)));
         signDeviceToken(dev, false, now);
         String data = ClientLoginRequest.loginData(dev, target.number, target.countryCode, target.phoneCode, smsCode, smsSid,
                 now, trace, w, rp, false);
@@ -504,17 +545,17 @@ public class LoginService {
             return localFailure(API_PASSWORD, "密码不能为空");
         long now = System.currentTimeMillis();
         String trace = "pwd_" + now;
+        ClientLoginRequest.Device dev = device();
         ClientLoginRequest.Wua w;
         ClientLoginRequest.Wua rp;
         String encrypted;
         try {
             w = wua(now);
-            rp = wua(System.currentTimeMillis());
+            rp = rpWua(System.currentTimeMillis(), dev);
             encrypted = PasswordCipher.encrypt(password);
         } catch (Exception e) {
             return localError(API_PASSWORD, e);
         }
-        ClientLoginRequest.Device dev = device();
         signDeviceToken(dev, false, now);
         String data = ClientLoginRequest.passwordData(dev, loginId, encrypted, now, trace, w, rp);
         LoginResult r = call(API_PASSWORD, data, true, null, null);
@@ -620,11 +661,11 @@ public class LoginService {
     public LoginResult startFaceLogin() {
         long now = System.currentTimeMillis();
         String trace = "face_" + now;
+        ClientLoginRequest.Device dev = device();
         ClientLoginRequest.Wua w;
         ClientLoginRequest.Wua rp;
-        try { w = wua(now); rp = wua(System.currentTimeMillis()); }
+        try { w = wua(now); rp = rpWua(System.currentTimeMillis(), dev); }
         catch (Exception e) { return localError(API_FACE_SCAN, e); }
-        ClientLoginRequest.Device dev = device();
         signDeviceToken(dev, false, now);
         String data = ClientLoginRequest.faceScanData(dev, now, trace, w, rp);
         LoginResult r = call(API_FACE_SCAN, data, false, false, null, null);
@@ -815,6 +856,10 @@ public class LoginService {
     private LoginResult call(String api, String data, boolean isLogin, boolean requireSmsSid,
                              String phone, String smsSid) {
         LoginResult r = new LoginResult();
+        String chainId = LoginChainTrace.beginIfAbsent(api);
+        LoginChainTrace.step("entry", LoginChainTrace.fieldsOf(
+                "traceId", chainId, "api", api, "isLogin", isLogin,
+                "dataBytes", data == null ? 0 : data.getBytes(java.nio.charset.StandardCharsets.UTF_8).length));
         r.api = api;
         r.transport = "http";
         r.signBackend = signerRouter.backendName(signBackend);
@@ -823,9 +868,13 @@ public class LoginService {
         if (nativeClient != null && nativeClient.isConfigured()
                 && ("native".equalsIgnoreCase(loginTransport)
                     || ("auto".equalsIgnoreCase(loginTransport) && nativeClient.isAvailable()))) {
+            LoginChainTrace.step("transport", LoginChainTrace.fieldsOf(
+                    "backend", "native", "chain", "delegated-to-app-stack"));
+            LoginChainTrace.end("NATIVE_PATH", 0);
             return callNative(api, data, isLogin, requireSmsSid, phone);
         }
         long t = System.currentTimeMillis() / 1000;
+        log.info("[LOGIN-DATA] api={} data={}", api, data);
 
         RealDeviceProfile prof = profile();
         String effAppKey = prof != null && notEmpty(prof.appKey) ? prof.appKey : appKey;
@@ -833,6 +882,8 @@ public class LoginService {
         String effDeviceId = prof != null && notEmpty(prof.deviceId) ? prof.deviceId : deviceId;
         String effUmt = prof != null && notEmpty(prof.umt) ? prof.umt
                 : prof != null && notEmpty(prof.umidToken) ? prof.umidToken : umt;
+        String nativeUmt = signerRouter.nativeUmt(signBackend);
+        if (notEmpty(nativeUmt)) effUmt = nativeUmt;
         String effTtid = prof != null && notEmpty(prof.ttid) ? prof.ttid : ttid;
         String effAppVersion = prof != null && notEmpty(prof.appVersion) ? prof.appVersion : appVersion;
         String effExtdata = prof != null && notEmpty(prof.extdata) ? prof.extdata : "openappkey=DEFAULT_AUTH";
@@ -850,14 +901,22 @@ public class LoginService {
             effTtid = human.effectiveTtid(ttid);
             effAppVersion = TaobaoConstants.APP_VERSION;
         }
+        LoginChainTrace.step("identity", LoginChainTrace.fieldsOf(
+                "backend", signerRouter.backendName(signBackend),
+                "appKey", effAppKey, "appVersion", effAppVersion, "ttid", effTtid,
+                "utdidLen", LoginChainTrace.length(effUtdid),
+                "deviceIdLen", LoginChainTrace.length(effDeviceId),
+                "umtLen", LoginChainTrace.length(effUmt),
+                "profileLoaded", profile() != null, "useSessionIdentity", useSessionIdentity()));
 
         String sessionSid = session.mtopSid();
         String sessionUid = session.mtopUid();
-        if (!notEmpty(sessionSid) && prof != null && notEmpty(prof.sid)) sessionSid = prof.sid;
-        if (!notEmpty(sessionUid) && prof != null && notEmpty(prof.uid)) sessionUid = prof.uid;
+        // 登录身份只来自当前内存会话，画像内的历史 sid/uid 不参与未登录请求。
         String sessionCookie = session.cookieHeader();
+        String formTraceId = traceId();
         SignContext ctx = new SignContext(effUtdid, effDeviceId, sessionSid, sessionUid, effTtid,
-                effExtdata, effXFeatures, loginLat, loginLng).withUmt(effUmt);
+                effExtdata, effXFeatures, loginLat, loginLng).withUmt(effUmt)
+                .withRequestId(formTraceId);
         Map<String, String> sign;
         try {
             sign = signerRouter.sign(api, V, effAppKey, t, data, signBackend,
@@ -869,7 +928,19 @@ public class LoginService {
                     || !(notEmpty(sign.get("x-sign")) || notEmpty(sign.get("sign")))) {
                 throw new IllegalStateException("登录签名不可用/已降级；拒绝发送未签名请求");
             }
+            if ("unidbg".equals(backend)) {
+                String signedUmt = sign.get("x-umt");
+                String signedNativeUmt = sign.get("umt");
+                if (!notEmpty(signedNativeUmt) || !signedNativeUmt.equals(signedUmt)) {
+                    throw new IllegalStateException("本地 SG native UMID 未就绪或 70102 的 x-umt 与 UMID 不一致；"
+                            + "拒绝覆盖签名结果或向网关发送无法验证的签名。需先完成 native UMID 初始化。");
+                }
+            }
         } catch (Exception e) {
+            LoginChainTrace.step("sign", LoginChainTrace.fieldsOf(
+                    "backend", signerRouter.backendName(signBackend), "status", "FAILED",
+                    "reason", e.getMessage() == null ? "" : e.getMessage()));
+            LoginChainTrace.end("SIGN_ERROR", 0);
             r.success = false;
             r.ret = "SIGN_ERROR::" + e.getMessage();
             return r;
@@ -882,6 +953,9 @@ public class LoginService {
                 t = Long.parseLong(signedT.trim());
                 if (t <= 0) throw new NumberFormatException();
             } catch (NumberFormatException e) {
+                LoginChainTrace.step("sign", LoginChainTrace.fieldsOf(
+                        "backend", r.signBackend, "status", "FAILED", "reason", "invalid-signed-timestamp"));
+                LoginChainTrace.end("SIGN_ERROR", 0);
                 r.ret = "SIGN_ERROR::签名后端返回无效时间戳；拒绝更换 t 后发送请求";
                 return r;
             }
@@ -889,24 +963,36 @@ public class LoginService {
         // 真机 buildParams 会在响应里回传本次实际 umt/sid/uid；优先使用，保证 form/header 与签名同源。
         String rpcUmt = sign.get("umt");
         if (notEmpty(rpcUmt)) effUmt = rpcUmt;
+        String signedNativeUmt = sign.get("umt");
+        if ("unidbg".equals(signerRouter.backendName(signBackend)) && notEmpty(signedNativeUmt)) {
+            // For unidbg this is only accepted after the native UMID/signature consistency guard.
+            effUmt = signedNativeUmt;
+        }
         if (!notEmpty(sessionSid) && notEmpty(sign.get("sid"))) sessionSid = sign.get("sid");
         if (!notEmpty(sessionUid) && notEmpty(sign.get("uid"))) sessionUid = sign.get("uid");
-        if (notEmpty(effUmt) && !notEmpty(sign.get("x-umt"))) sign.put("x-umt", effUmt);
-        // A/B 开关：native 用 SG 产出值；config 用真机快照统一四处 umt
-        if ("config".equalsIgnoreCase(xUmtSource) && effUmt != null && !effUmt.isEmpty()) {
-            sign.put("x-umt", effUmt);
-        }
         String xSign = pick(sign, "x-sign", "sign");
         r.signBackend = signerRouter.backendName(signBackend);
-        r.xUmtSource = xUmtSource;
+        r.xUmtSource = notEmpty(sign.get("_umt_source")) ? sign.get("_umt_source") : xUmtSource;
         r.xSignPreview = preview(xSign);
         r.xUmtFromSign = sign.get("x-umt") == null ? "" : sign.get("x-umt");
+        log.info("[LOGIN-SIGN] len={} healthy={} umtSource={} xSign={}",
+                len(xSign), sign.get("_sign_health"), sign.get("_umt_source"), xSign);
+        LoginChainTrace.step("sign", LoginChainTrace.fieldsOf(
+                "backend", r.signBackend, "status", "OK",
+                "xSignLen", LoginChainTrace.length(xSign),
+                "sgextLen", LoginChainTrace.length(sign.get("x-sgext")),
+                "miniWuaLen", LoginChainTrace.length(sign.get("x-mini-wua")),
+                "wuaLen", LoginChainTrace.length(sign.get("wua")),
+                "gstLen", LoginChainTrace.length(sign.get("x-gst")),
+                "xUmtLen", LoginChainTrace.length(sign.get("x-umt")),
+                "umtLen", LoginChainTrace.length(sign.get("umt")),
+                "health", String.valueOf(sign.get("_sign_health")),
+                "umtSource", String.valueOf(sign.get("_umt_source"))));
 
         // 按真机 InnerProtocolParamBuilderImpl.buildParams 的完整 form 字段集对齐
         // （2026-11-26 /debug/buildParamsOut 实证，28 个字段；wua 只在 riskControlInfo.data 内，
         // 不作为独立 form 字段）。缺 deviceId/umt/pv/nq/x-page-* 会让网关按 x-sign
         // 校验时判定为不同请求形态 → ILEGEL_SIGN。
-        String formTraceId = traceId();
         boolean rpcBackend = "rpc".equals(signerRouter.backendName(signBackend));
         Map<String, String> p = new LinkedHashMap<String, String>();
         if (rpcBackend) {
@@ -1012,24 +1098,11 @@ public class LoginService {
             if (!k.startsWith("x-") || (!allSec && async)) continue;
             if ("x-gst".equals(k)) continue;
             String v = e.getValue();
-            // 当前待验证的传输策略：指纹 header URL 编码，form 使用原值。
-            // Java HashMap.put 抓到的值不能证明最终网络层编码方式。
-            if ("x-sgext".equals(k) || "x-mini-wua".equals(k)) {
-                try { v = java.net.URLEncoder.encode(v, "UTF-8"); } catch (Exception ignored) { }
-            }
             if (notEmpty(v)) h.put(k, v);
         }
         // 动态安全字段只使用当次签名结果；历史 profile 不覆盖 header，避免与 form 不一致。
-        // unidbg 全零 x-umt 用配置真机值兜底（真实客户端不会是全零）
-        if (h.containsKey("x-umt") && h.get("x-umt").matches("0+") && effUmt != null && !effUmt.isEmpty()) {
-            h.put("x-umt", effUmt);
-        }
-        // 真机同源：x-umt 头与 form umt 必须一致（config 模式且签名未带 x-umt）
-        if (!"rpc".equals(signerRouter.backendName(signBackend))
-                && !h.containsKey("x-umt")
-                && "config".equalsIgnoreCase(xUmtSource) && effUmt != null && !effUmt.isEmpty()) {
-            h.put("x-umt", effUmt);
-        }
+        // x-umt is SG output. Never manufacture/replace it after signature calculation.
+        if (notEmpty(sign.get("x-umt"))) h.put("x-umt", sign.get("x-umt"));
         // 复用登录态：Cookie/sid 必须同时进入签名上下文和实际请求。
         if (notEmpty(sessionCookie)) h.put("Cookie", sessionCookie);
         h.put("x-sid", sessionSid == null ? "" : sessionSid);
@@ -1047,6 +1120,9 @@ public class LoginService {
         try {
             String body = encode(p);
             r.requestSummary = com.taobao.search.login.LoginDiagnostics.requestSummary(p, h, body);
+            LoginChainTrace.step("serialize", LoginChainTrace.fieldsOf(
+                    "requestId", formTraceId, "formFields", p.size(), "headerFields", h.size(),
+                    "summary", r.requestSummary));
             conn = (HttpURLConnection) new URL(gateway + api + "/" + V + "/").openConnection();
             conn.setRequestMethod("POST"); conn.setDoOutput(true);
             conn.setInstanceFollowRedirects(false);
@@ -1074,6 +1150,11 @@ public class LoginService {
 
             parseResponse(r, resp, isLogin, requireSmsSid);
             r.success = r.success && code >= 200 && code < 300;
+            LoginChainTrace.step("http", LoginChainTrace.fieldsOf(
+                    "status", r.http, "ret", r.ret,
+                    "category", com.taobao.search.login.LoginDiagnostics.category(r),
+                    "challengeAvailable", com.taobao.search.login.LoginDiagnostics.hasChallenge(r),
+                    "setCookieCount", r.setCookies.size()));
 
             // App 的 LoginDataHelper.onLoginSuccess 会解析 returnValue.data，随后
             // registerSessionInfo(sid, ..., uid, ...)。短信登录不一定依赖 HTTP Set-Cookie。
@@ -1087,6 +1168,7 @@ public class LoginService {
         }
         log.info("[LOGIN] api={} backend={} http={} ret={} cookies={}",
                 api, r.signBackend, r.http, r.ret, r.setCookies.size());
+        LoginChainTrace.end(r.ret, r.http);
         return r;
     }
 

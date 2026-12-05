@@ -4,6 +4,7 @@ import com.taobao.search.config.DeviceProfileService;
 import com.taobao.search.sign.MtopTokenManager;
 import com.taobao.search.sign.SignerRouter;
 import com.taobao.search.sign.UmidTokenSimulator;
+import com.taobao.search.sign.UnidbgMtopSigner;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -46,6 +47,9 @@ public class HealthController {
     @Autowired
     private DeviceProfileService deviceProfile;
 
+    @Autowired(required = false)
+    private UnidbgMtopSigner unidbgSigner;
+
     @GetMapping("/api/health")
     public Map<String, Object> health() {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -61,6 +65,8 @@ public class HealthController {
         m.put("unidbgEnabled", unidbgEnabled);
         m.put("umidSimulator", umidSimulator.status());
         m.put("deviceProfile", deviceProfile.status());
+        m.put("sgext", unidbgSigner == null
+                ? java.util.Collections.singletonMap("available", false) : unidbgSigner.sgextStatus());
         m.put("endpoints", new String[]{
                 "/api/search", "/api/suggest", "/api/image_search", "/api/image_search/path",
                 "/api/image_search/status",

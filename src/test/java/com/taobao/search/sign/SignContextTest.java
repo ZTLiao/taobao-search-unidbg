@@ -91,4 +91,18 @@ public class SignContextTest {
         assertEquals(expected, input, "必须与真机 70102 INPUT 逐字节一致");
         System.out.println("[SignContextTest] REAL DEVICE INPUT MATCH OK");
     }
+
+    /** 原版 APK middletier C0062.m202 的 extendParas 契约：pageId/pageName 分别 URL 编码。 */
+    @Test
+    public void testExtendParasFromOriginalApk() {
+        SignContext ctx = new SignContext("", "", "", "", "", "", "27", "", "")
+                .withPageId("http://m.taobao.com/index.htm")
+                .withPageName("com.taobao.tao.welcome.Welcome");
+        assertEquals("pageId=http%3A%2F%2Fm.taobao.com%2Findex.htm"
+                + "&pageName=com.taobao.tao.welcome.Welcome", ctx.buildExtendParas());
+
+        SignContext legacy = new SignContext("", "", "", "", "", "", "27", "", "");
+        assertEquals("pageId=&pageName=com.taobao.tao.welcome.Welcome",
+                legacy.buildExtendParas(), "默认 extendParas 保持旧行为，避免无页面信息的调用回归");
+    }
 }

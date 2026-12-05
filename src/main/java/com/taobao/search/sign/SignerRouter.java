@@ -159,6 +159,29 @@ public class SignerRouter {
         if ("unidbg".equals(b) && unidbgSigner != null) unidbgSigner.prepare(ctx);
     }
 
+    /** Local signer status; UMID initialization happens in prepare(), outside this method. */
+    public Map<String, Object> nativeUmidStatus(String requested) {
+        String b = backendName(requested);
+        if (!"unidbg".equals(b) || unidbgSigner == null) {
+            return java.util.Collections.<String, Object>singletonMap("available", false);
+        }
+        Map<String, Object> status = new java.util.LinkedHashMap<String, Object>();
+        status.put("available", true);
+        status.putAll(unidbgSigner.nativeUmidStatus());
+        return status;
+    }
+
+    public String rpDeviceInfo(String requested, String model, String brand, String osVersion) {
+        String b = backendName(requested);
+        return "unidbg".equals(b) && unidbgSigner != null
+                ? unidbgSigner.rpDeviceInfo(model, brand, osVersion) : null;
+    }
+
+    public String nativeUmt(String requested) {
+        String b = backendName(requested);
+        return "unidbg".equals(b) && unidbgSigner != null ? unidbgSigner.nativeUmt() : null;
+    }
+
     public String backendName(String requested) {
         return normalize(requested);
     }

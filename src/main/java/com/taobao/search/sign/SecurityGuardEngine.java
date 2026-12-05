@@ -20,14 +20,20 @@ import com.github.unidbg.linux.android.dvm.wrapper.DvmBoolean;
 import com.github.unidbg.linux.file.ByteArrayFileIO;
 import com.github.unidbg.linux.file.SimpleFileIO;
 import com.github.unidbg.memory.Memory;
+import com.taobao.search.config.TaobaoConstants;
 import com.taobao.search.jni.TaobaoJni;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * SecurityGuard 签名引擎：真实模拟 libsgmainso-6.8.261102.so。
@@ -64,11 +70,18 @@ public class SecurityGuardEngine {
     private final DvmClass jnicLibrary;
 
     private final String appKey;
+    private final String loadedSoPath;
     private final String pkg = "com.taobao.taobao";
     private final String appVersion;
-    private final String sdkVersion = "6.8.261102";
+    private final String sdkVersion = TaobaoConstants.SG_SDK_VERSION;
 
     private volatile boolean initialized = false;
+    private final boolean threadDispatcherEnabled;
+    private volatile long hookEntry;
+    private volatile byte[] hookOriginal;
+    private volatile boolean hookInstalled;
+    private com.github.unidbg.memory.MemoryBlock tokenBuffer;
+    private com.github.unidbg.memory.MemoryBlock tokenObject;
 
     /** 诊断用：清空单例，便于 probe 切换 appKey 重建引擎。生产请勿调用。 */
     public static synchronized void resetForProbe() {
@@ -91,7 +104,10 @@ public class SecurityGuardEngine {
     private SecurityGuardEngine(String soPath, String apkPath, String mainZipPath,
                                 String totemPath, String appKey, String appVersion, boolean verbose) {
         this.appKey = appKey;
+        this.loadedSoPath = new File(soPath).getAbsolutePath();
         this.appVersion = appVersion;
+        this.threadDispatcherEnabled = Boolean.parseBoolean(
+                System.getProperty("sg.thread.dispatcher", "false"));
 
         // JNA 已在 pom 中统一为 5.10.0（自带 darwin-aarch64 原生库），
         // 不再需要 jna_silicon/NativeLoader 预引导（其解压的 4.5.2 原生库会因版本不符被 JNA 5.10 拒绝）。
@@ -100,6 +116,15 @@ public class SecurityGuardEngine {
         builder.setProcessName(pkg);
         emulator = builder.build();
         TaobaoJni.setEmulator(emulator);
+        // 预分配 guest C 字符串缓冲区，避免 70102 运行中 malloc/mmap 冲突。
+        tokenBuffer = emulator.getMemory().malloc(256, true);
+        tokenObject = emulator.getMemory().malloc(0x68, true);
+        if (Boolean.getBoolean("sg.trace.syscall")) {
+            emulator.getSyscallHandler().setVerbose(true);
+        }
+        if (threadDispatcherEnabled) {
+            emulator.getSyscallHandler().setEnableThreadDispatcher(true);
+        }
 
         // IO 映射：SO 回读自身 / 插件 zip / APK / 图腾；SGLib 插件 so 给空占位
         emulator.getSyscallHandler().addIOResolver(new IOResolver<AndroidFileIO>() {
@@ -123,9 +148,20 @@ public class SecurityGuardEngine {
                 if (Boolean.getBoolean("sg.rootfs")) {
                     File rf = mapRootfs(path);
                     if (rf != null && rf.isFile()) {
-                        if (Boolean.getBoolean("sg.trace.io")) System.out.println("[SG_IO] ROOTFS HIT " + path);
-                        return FileResult.success(new SimpleFileIO(oflags, rf, path));
+                        // SG native 会以写方式打开状态文件；直接挂真机 dump 会把
+                        // 原始 SG_INNER_DATA_AVMP 覆盖成 unidbg 自生成态。只挂副本。
+                        File copy = rootfsCopy(rf);
+                        if (Boolean.getBoolean("sg.trace.io")) {
+                            System.out.println("[SG_IO] ROOTFS HIT " + path + " -> " + copy);
+                        }
+                        return FileResult.success(new SimpleFileIO(oflags, copy, path));
                     }
+                }
+                // 历史兼容映射；已验证 70102 未读取此路径，不能据此宣称修复 id=00。
+                if (path.startsWith("/sys/class/net/") && path.endsWith("/address")) {
+                    byte[] mac = (TaobaoJni.macText() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    if (Boolean.getBoolean("sg.trace.io")) System.out.println("[SG_IO] MAC HIT " + path);
+                    return FileResult.success(new ByteArrayFileIO(oflags, path, mac));
                 }
                 if (path.contains("app_SGLib") && path.endsWith(".so")) {
                     return FileResult.success(new ByteArrayFileIO(oflags, path, new byte[0]));
@@ -147,6 +183,7 @@ public class SecurityGuardEngine {
         module = dm.getModule();
         hookLiblogAssert();
         dm.callJNI_OnLoad(emulator);
+        hookNativeTokenGetter();
         log.info("SecurityGuard SO 加载完成 base=0x{} JNI_OnLoad OK", Long.toHexString(module.base));
 
         jnicLibrary = vm.resolveClass("com/taobao/wireless/security/adapter/JNICLibrary");
@@ -166,15 +203,196 @@ public class SecurityGuardEngine {
         return new File(root + "/" + rel);
     }
 
+    /** rootfs 状态文件只读来源：首次访问复制到工作区，后续 SG 的写入只落在副本上。 */
+    private static final Map<String, File> ROOTFS_COPIES = new ConcurrentHashMap<String, File>();
+
+    private static File rootfsCopy(File source) {
+        String key = source.getAbsolutePath();
+        File cached = ROOTFS_COPIES.get(key);
+        if (cached != null && cached.isFile()) return cached;
+        try {
+            String tag = Integer.toHexString(key.hashCode());
+            File dir = new File("target/rootfs-work/" + tag);
+            Files.createDirectories(dir.toPath());
+            File dst = new File(dir, source.getName());
+            Files.copy(source.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            ROOTFS_COPIES.put(key, dst);
+            return dst;
+        } catch (IOException e) {
+            log.warn("rootfs 状态文件复制失败，退回只读映射 {}: {}", source, e.getMessage());
+            return source;
+        }
+    }
+
     private static File mapFile(String path, String soPath, String apkPath,
                                 String mainZipPath, String totemPath) {
-        if (path.endsWith("libsgmainso-6.8.261102.so")) return new File(soPath);
+        if (path.contains("/libsgmainso-") && path.endsWith(".so")) {
+            File so = new File(soPath);
+            return new File(so.getParentFile(), path.substring(path.lastIndexOf('/') + 1));
+        }
+        if (path.endsWith("libsgmainso.version.so")) {
+            File version = new File(new File(soPath).getParentFile(), "libsgmainso.version.so");
+            if (version.isFile()) return version;
+        }
         if (path.endsWith("libsgmain.so")) return new File(mainZipPath);
         if (path.endsWith("com.taobao.taobao.apk") || path.endsWith("base.apk")) return new File(apkPath);
         if (path.endsWith("yw_1222.jpg")) return new File(totemPath);
         if (path.endsWith("yw_1222_midability.jpg"))
             return new File(totemPath.replace("yw_1222.jpg", "yw_1222_midability.jpg"));
         return null;
+    }
+
+    /**
+     * worker 线程通过函数指针直调 doCommandNative 时，unidbg 会以 32 位对象句柄作为 jclass 参数，
+     * 在 native 函数入口发生非法内存读。这里只截获 worker 的 22302（读 token），其他命令
+     * 仍返回 null 交给原函数执行。
+     */
+    /**
+     * sub_10B554 是 UMID token 的真实读取点：70102 内经 sub_107594 调用它两次。
+     * 用 SVC 替换为 Java 持有的 token，返回 guest 堆上的 C 字符串，使 x-sign 与 x-umt
+     * 使用同一 token，而不是事后改输出头。
+     */
+    private void hookNativeTokenGetter() {
+        if ("false".equalsIgnoreCase(System.getProperty("sg.token.getter.hook", "true"))) {
+            log.info("native token getter hook 已关闭");
+            return;
+        }
+        try {
+            final long entry = module.base + 0x10b554L;
+            com.github.unidbg.pointer.UnidbgPointer entryPtr =
+                    com.github.unidbg.pointer.UnidbgPointer.pointer(emulator, entry);
+            if (entryPtr == null) return;
+            com.github.unidbg.arm.Arm64Svc svc = new com.github.unidbg.arm.Arm64Svc() {
+                @Override
+                public long handle(Emulator<?> emu) {
+                    String value = TaobaoJni.preferredUmt();
+                    if (value == null) value = "";
+                    byte[] raw = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    if (raw.length > 250) raw = java.util.Arrays.copyOf(raw, 250);
+                    tokenBuffer.getPointer().write(0, raw, 0, raw.length);
+                    tokenBuffer.getPointer().setByte(raw.length, (byte) 0);
+                    com.github.unidbg.pointer.UnidbgPointer obj = tokenObject.getPointer();
+                    obj.setLong(0, tokenBuffer.getPointer().peer); // data
+                    obj.setInt(8, raw.length);                    // length
+                    obj.setInt(12, Math.max(raw.length + 1, 1));  // capacity
+                    obj.setLong(16, module.base + 0x14dc40L);
+                    obj.setLong(24, module.base + 0x14df30L);
+                    obj.setLong(32, module.base + 0x14dcc0L);
+                    obj.setLong(40, module.base + 0x14dd7cL);
+                    obj.setLong(48, module.base + 0x14ddccL);
+                    obj.setLong(56, module.base + 0x14de28L);
+                    obj.setLong(64, module.base + 0x14de6cL);
+                    obj.setLong(72, module.base + 0x14dedcL);
+                    obj.setLong(80, module.base + 0x14df8cL);
+                    obj.setLong(88, module.base + 0x14dfc0L);
+                    obj.setLong(96, module.base + 0x14e044L);
+                    long pointer = obj.peer;
+                    emu.getBackend().reg_write(0, pointer);
+                    emu.getBackend().reg_write(199, emu.getContext().getLR());
+                    if (Boolean.getBoolean("sg.trace.hook")) {
+                        log.info("[SG_TOKEN_HOOK] 10b554 -> len={}", raw.length);
+                    }
+                    return pointer;
+                }
+            };
+            com.github.unidbg.pointer.UnidbgPointer stub = emulator.getSvcMemory().registerSvc(svc);
+            java.nio.ByteBuffer patch = java.nio.ByteBuffer.allocate(8)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            patch.putInt(stub.getInt(0));   // svc #imm
+            patch.putInt(0xD65F03C0);       // ret
+            emulator.getBackend().mem_write(entry, patch.array());
+            // Java 侧对象不在 native malloc 堆，14E34C 的 free 会误释放；直接 no-op 释放。
+            emulator.getBackend().mem_write(module.base + 0x14e34cL,
+                    new byte[]{(byte) 0xc0, 0x03, 0x5f, (byte) 0xd6});
+            log.info("native token getter sub_10B554 hook 已安装");
+        } catch (Throwable t) {
+            log.warn("安装 native token getter hook 失败: {}", t.toString());
+        }
+    }
+
+    private void hookWorkerCommandRead() {
+        try {
+            if (hookInstalled) return;
+            // RegisterNatives 动态注册，符号表不可见；260901 的稳定入口偏移。
+            final long entry = module.base + 0x5a2fcL;
+            final com.github.unidbg.pointer.UnidbgPointer entryPtr =
+                    com.github.unidbg.pointer.UnidbgPointer.pointer(emulator, entry);
+            if (entryPtr == null) return;
+            hookEntry = entry;
+            hookOriginal = entryPtr.getByteArray(0, 16);
+            hookInstalled = true;
+
+            // 手工保存前 4 条指令并跳回 entry+16，避免 hook 框架在 Function64 ��度下失效。
+            com.github.unidbg.memory.MemoryBlock trampoline =
+                    emulator.getMemory().malloc(32, true);
+            final com.github.unidbg.pointer.UnidbgPointer jump = trampoline.getPointer();
+            byte[] prologue = entryPtr.getByteArray(0, 16);
+            jump.write(0, prologue, 0, prologue.length);
+            jump.setInt(16, 0x58000050);          // ldr x16, #8
+            jump.setInt(20, 0xd61f0200);          // br x16
+            jump.setLong(24, entry + 16);
+            emulator.getBackend().mem_protect(jump.peer, 0x1000, 7); // RWX
+
+            com.github.unidbg.arm.Arm64Svc svc = new com.github.unidbg.arm.Arm64Svc() {
+                @Override
+                public long handle(Emulator<?> emu) {
+                    com.github.unidbg.arm.context.RegisterContext context = emu.getContext();
+                    int cmd = context.getIntArg(2);
+                    try {
+                        if (cmd == 22302) {
+                            StringObject token = new StringObject(vm, TaobaoJni.preferredUmt());
+                            if (Boolean.getBoolean("sg.trace.jni")) {
+                                com.github.unidbg.thread.RunnableTask rt =
+                                        emulator.getThreadDispatcher().getRunningTask();
+                                log.info("[SG_HOOK] 22302 -> len={} lr=0x{} task={}",
+                                        TaobaoJni.preferredUmt().length(),
+                                        Long.toHexString(context.getLR()),
+                                        rt == null ? "null" : rt.getClass().getSimpleName());
+                            }
+                            long value = vm.addLocalObject(token) & 0xffffffffL;
+                            emu.getBackend().reg_write(0, value);
+                            emu.getBackend().reg_write(9, 1);
+                            return value;
+                        }
+                    } catch (Throwable t) {
+                        log.debug("worker 22302 svc 失败: {}", t.toString());
+                    }
+                    if (Boolean.getBoolean("sg.trace.hook")) {
+                        System.out.println("[SG_HOOK_FWD] cmd=" + cmd);
+                    }
+                    emu.getBackend().reg_write(9, 0);
+                    return 0;
+                }
+            };
+            com.github.unidbg.pointer.UnidbgPointer stub = emulator.getSvcMemory().registerSvc(svc);
+            java.nio.ByteBuffer patch = java.nio.ByteBuffer.allocate(16)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            patch.putInt(stub.getInt(0));          // svc #imm
+            patch.putInt(0xB5000049);              // cbnz x9, +8（目标：跳过 b，直接 ret）
+            long branch = ((jump.peer - (entry + 8)) >> 2) & 0x3ffffffL;
+            patch.putInt(0x14000000 | (int) branch); // b trampoline（非目标）
+            patch.putInt(0xD65F03C0);              // ret
+            emulator.getBackend().mem_write(entry, patch.array());
+            byte[] verify = emulator.getBackend().mem_read(jump.peer, 32);
+            StringBuilder vh = new StringBuilder();
+            for (byte b : verify) vh.append(String.format("%02x", b));
+            log.info("doCommandNative worker-22302 SVC hook 已安装 entry=0x{} jump=0x{} branch={} tramp={}",
+                    Long.toHexString(entry), Long.toHexString(jump.peer),
+                    Long.toHexString(branch), vh);
+        } catch (Throwable t) {
+            log.warn("安装 worker 22302 SVC hook 失败: {}", t.toString());
+        }
+    }
+
+    private void unhookWorkerCommandRead() {
+        if (!hookInstalled) return;
+        try {
+            emulator.getBackend().mem_write(hookEntry, hookOriginal);
+        } catch (Throwable t) {
+            log.debug("恢复 doCommandNative 失败: {}", t.toString());
+        } finally {
+            hookInstalled = false;
+        }
     }
 
     private void hookLiblogAssert() {
@@ -205,10 +423,11 @@ public class SecurityGuardEngine {
     /** init 链：10102 -> 10101 -> 10103/10104（幂等，状态在 native 内累积） */
     public synchronized void ensureInitialized() {
         if (initialized) return;
-        doCommand(10102, new ArrayObject(
+        DvmObject<?> registration = doCommand(10102, new ArrayObject(
                 new StringObject(vm, "main"),
                 new StringObject(vm, sdkVersion),
                 new StringObject(vm, new File(soPathOf()).getAbsolutePath())));
+        requireInitializationSuccess(10102, registration == null ? null : registration.getValue());
 
         DvmObject<?> ctx = vm.resolveClass("android/content/Context").newObject(null);
         DvmObject<?> plugin = vm.resolveClass(
@@ -226,14 +445,64 @@ public class SecurityGuardEngine {
                 DvmInteger.valueOf(vm, 1),
                 plugin));
         log.info("SG 10101 init ret={}", r1 == null ? "null" : r1.getValue());
+        requireInitializationSuccess(10101, r1 == null ? null : r1.getValue());
+        DvmObject<?> oneContext = TaobaoJni.takePendingOneMainContext();
+        if (oneContext != null) {
+            DvmObject<?> one = vm.resolveClass("com/alibaba/one/android/sdk/OneMain")
+                    .callStaticJniMethodObject(emulator,
+                            "initNative(Landroid/content/Context;)V", oneContext);
+            log.info("OneMain initNative ret={}", one == null ? "null" : one.getValue());
+        }
 
         doCommand(10103, new ArrayObject());
         doCommand(10104, new ArrayObject());
-        initialized = true;
+        // 同组插件 C0060.m208 / InnerSignImpl.initMiddleTier 的统一签名初始化。
+        doCommand(70101, new ArrayObject(new StringObject(vm, ""), DvmInteger.valueOf(vm, 0)));
+        // 受控探针：SO 内可见 utinterfacemonitorswitch / outsidesgext 两个配置名，
+        // 猜测是 native 网络接口采集与外部 sgext 来源开关。默认关闭，不改生产行为。
+        if (Boolean.getBoolean("sg.config.interface-monitor")) {
+            doCommand(13204, new ArrayObject(DvmInteger.valueOf(vm, 0),
+                    new StringObject(vm, "utinterfacemonitorswitch"),
+                    DvmInteger.valueOf(vm, 0), DvmInteger.valueOf(vm, 1)));
+            doCommand(13204, new ArrayObject(DvmInteger.valueOf(vm, 0),
+                    new StringObject(vm, "outsidesgext"),
+                    DvmInteger.valueOf(vm, 0), DvmInteger.valueOf(vm, 1)));
+        }
+        initialized = true; // 仅表示命令链完成，不表示异步设备/网络采集缓存已就绪。
+    }
+
+    /** 受控探针：走 SG dynamic data store 的字符串写入（C0136.m411: 10502/5/LString）。 */
+    public synchronized Object putDynamicString(String key, String value) {
+        ensureInitialized();
+        DvmObject<?> ret = doCommand(10502, new ArrayObject(
+                DvmInteger.valueOf(vm, 5),
+                new StringObject(vm, "LString"),
+                DvmBoolean.valueOf(vm, false),
+                new StringObject(vm, key),
+                new StringObject(vm, value)));
+        return ret == null ? null : ret.getValue();
     }
 
     private String soPathOf() {
-        return SgPaths.soPath();
+        return loadedSoPath;
+    }
+
+    /** Plugin 10101 explicitly rejects non-zero results; never continue after failed init. */
+    static void requireInitializationSuccess(int command, Object result) {
+        if (!(result instanceof Integer) || ((Integer) result) != 0) {
+            throw new IllegalStateException("SG " + command + " 初始化失败: "
+                    + (result instanceof Number ? result : result == null ? "null" : result.getClass().getSimpleName()));
+        }
+    }
+
+    /** Read-only: does not initialize, execute 70102 or probe the network. */
+    public synchronized Map<String, Object> initializationStatus() {
+        Map<String, Object> status = new LinkedHashMap<>();
+        status.put("commandChainCompleted", initialized);
+        status.put("threadDispatcherEnabled", threadDispatcherEnabled);
+        status.put("collectionReadiness", "UNVERIFIED");
+        status.put("realInputProvenanceVerified", false);
+        return status;
     }
 
     /**
@@ -248,6 +517,7 @@ public class SecurityGuardEngine {
         if (ctx == null) return;
         TaobaoJni.configureDevice(ctx.getUtdid(), pkg, appVersion,
                 System.getProperty("sg.android-id", ""));
+        TaobaoJni.setPreferredUmt(ctx.getUmt());
     }
 
     public synchronized Map<String, String> sign(String api, String version, String data,
@@ -262,19 +532,30 @@ public class SecurityGuardEngine {
         String dataMd5 = md5(data);
         String payload = ctx.buildInput(appKey, dataMd5, t, api, version);
         log.info("70102 payload(前120字符)={}", payload.length() > 120 ? payload.substring(0, 120) : payload);
-        DvmObject<?> ret = doCommand(70102, new ArrayObject(
+        String effectiveRequestId = ctx.getRequestId() == null || ctx.getRequestId().isEmpty()
+                ? (requestId == null || requestId.isEmpty() ? "r_" + t : requestId) : ctx.getRequestId();
+        DvmObject<?> ret;
+        try {
+            // C0060.m207 在同一把锁下先设置 bizId，再执行 70102。
+            doCommand(70103, new ArrayObject(DvmInteger.valueOf(vm, 0)));
+            ret = doCommand(70102, new ArrayObject(
                 new StringObject(vm, appKey),          // 0 appkey
                 new StringObject(vm, payload),         // 1 data(INPUT)
                 DvmBoolean.valueOf(vm, false),         // 2 useWua（unidbg 下 false 产出的 x-sign 才被登录网关接受）
                 DvmInteger.valueOf(vm, 0),             // 3 env
                 new StringObject(vm, api),             // 4 api
-                new StringObject(vm, "pageId=&pageName=com.taobao.tao.welcome.Welcome"), // 5 extendParas
-                null,                                  // 6 authCode
+                new StringObject(vm, ctx.buildExtendParas()),  // 5 extendParas（原版 C0062.m202 URL 编码）
+                ctx.getAuthCode() == null ? null : new StringObject(vm, ctx.getAuthCode()), // 6 authCode：默认 null；受控探针还原真机第6参
                 null,                                  // 7 signKey
-                null,                                  // 8 miniWua：禁止隐式注入历史真机快照
-                new StringObject(vm, requestId),       // 9 requestId
+                ctx.getMiniWua() == null ? null : new StringObject(vm, ctx.getMiniWua()), // 8 miniWua：默认 null；受控探针可注入真机值
+                new StringObject(vm, effectiveRequestId), // 9 requestId == x-c-traceid
                 DvmInteger.valueOf(vm, 0),             // 10 bizId
                 DvmInteger.valueOf(vm, 0)));           // 11 flag
+        } finally {
+            unhookWorkerCommandRead();
+            try { doCommand(22302, new ArrayObject(
+                    DvmInteger.valueOf(vm, 0), DvmBoolean.valueOf(vm, true))); } catch (Throwable ignored) { }
+        }
         Map<String, String> headers = new LinkedHashMap<>();
         if (ret != null && ret.getValue() instanceof Map) {
             Map<?, ?> m = (Map<?, ?>) ret.getValue();
@@ -313,27 +594,61 @@ public class SecurityGuardEngine {
      * 旧实现的 env 放在下标 2、8 放在下标 5，是错误顺序，产出的 WUA 不会被登录风控认可。
      */
     public synchronized String getWua(String timestamp, String appKey, int env) {
+        return securityBodyData(timestamp, appKey, "", 4, env);
+    }
+
+    /** getSecurityBodyDataEx 的通用形态；RPSDK 用 null 参数和 style 8 取 miniWua。 */
+    public synchronized String securityBodyData(String timestamp, String appKey,
+                                                String str3, int style, int env) {
         ensureInitialized();
-        // m260(null) 返回空串；参数4 必须是 StringObject 而不是 HashMap 对象，
-        // 否则 native 会抛 DvmObject cannot be cast to StringObject。
         DvmObject<?> ret;
         try {
             ret = doCommand(20102, new ArrayObject(
-                    new StringObject(vm, timestamp),       // 0 str: 毫秒时间戳
-                    new StringObject(vm, nz(appKey)),      // 1 str2: appKey
-                    DvmInteger.valueOf(vm, 4),             // 2 i: 固定 4
-                    new StringObject(vm, ""),              // 3 str3
-                    new StringObject(vm, ""),              // 4 m260(null)
-                    DvmInteger.valueOf(vm, env)));         // 5 i2: alimmsdk_env (生产 0)
+                    timestamp == null ? null : new StringObject(vm, timestamp),
+                    appKey == null ? null : new StringObject(vm, nz(appKey)),
+                    DvmInteger.valueOf(vm, style),
+                    str3 == null ? null : new StringObject(vm, str3),
+                    null,
+                    DvmInteger.valueOf(vm, env)));
         } catch (Throwable t) {
-            log.warn("SG 20102 WUA 调用异常: {}", t.getMessage());
+            log.warn("SG 20102 securityBody 调用异常 style={}: {}", style, t.getMessage());
             return "";
         }
         if (ret == null || ret.getValue() == null) return "";
         Object v = ret.getValue();
-        // 20102 返回可能是 DvmObject 包装的 String，也可能直接是 String
         if (v instanceof DvmObject) return String.valueOf(((DvmObject<?>) v).getValue());
         return String.valueOf(v);
+    }
+
+    /** 对应 RPSDK.getDeviceInfo(): ClientInfo + getSecurityBodyDataEx(wua/miniWua)。 */
+    public synchronized String rpDeviceInfo(String model, String brand, String osVersion) {
+        String wua = securityBodyData(null, null, "", 4, 0);
+        String miniWua = securityBodyData(null, null, null, 8, 4);
+        Map<String, Object> device = new LinkedHashMap<String, Object>();
+        device.put("supportNeon", "Yes");
+        device.put("mobileModel", model);
+        device.put("manufacturer", brand);
+        device.put("osName", "Android");
+        device.put("osVersion", osVersion);
+        device.put("rpSdkName", "tbrpsdk");
+        device.put("rpSdkVersion", "3.3.0");
+        device.put("livenessSdkName", "Alibaba");
+        device.put("livenessSdkVersion", "3.3.0");
+        device.put("faceSdkName", "Alibaba");
+        device.put("faceSdkVersion", "3.3.0");
+        device.put("clientType", "app");
+        device.put("appName", "手机淘宝");
+        device.put("appVersion", appVersion);
+        device.put("appPackName", pkg);
+        device.put("availableMemory", 2147483648L);
+        device.put("totalMemory", 8589934592L);
+        device.put("cpuArch", "arm64-v8a");
+        device.put("versionTag", "");
+        Map<String, Object> root = new LinkedHashMap<String, Object>();
+        root.put("deviceInfo", device);
+        root.put("wua", wua);
+        root.put("miniWua", miniWua);
+        return com.alibaba.fastjson.JSON.toJSONString(root);
     }
 
     /**
@@ -342,28 +657,65 @@ public class SecurityGuardEngine {
      *   22301 initUMID(env)                      -> 触发 native 生成/拉取 token
      *   22302 getSecurityToken(env, true)        -> 读回 token（32/24 位，未就绪返回全零 24 位）
      *
-     * 实测（UmidChainProbe）：unidbg 内 22301 返回 1、但 22302 恒为全零——
-     * 因为真机 token 由 native 自有 HTTP 桥向 ynuf.aliapp.org 拉取，属于 native
-     * 运行时态，Java 侧（SP/rootfs/UMID API）注入与 22301 均无法产出。
-     * 因此本方法保留完整链路调用，作为「链路已建立」的证据与探针入口；
-     * 若 native 某次真产出有效 token 则返回它，否则返回空串交给 config umt 兜底。
+     * 22301 返回成功不代表 token 已就绪。调用方还必须排除把 UTDID 回显为 UMID
+     * 的情况；这个方法只报告 SG 返回的候选值，不代表该 token 已被服务器认可。
      */
     public synchronized String initUmidAndGetToken(int env, String onlineHost) {
         ensureInitialized();
         try {
+            DvmObject<?> oneContext = TaobaoJni.takePendingOneMainContext();
+            if (oneContext != null) {
+                vm.resolveClass("com/alibaba/one/android/sdk/OneMain")
+                        .callStaticJniMethodObject(emulator,
+                                "initNative(Landroid/content/Context;)V", oneContext);
+                log.info("OneMain initNative(deferred) OK");
+            }
+            TaobaoJni.takeUmidCallbackToken(); // 清空上一轮
             doCommand(22303, new ArrayObject(new StringObject(vm, nz(onlineHost))));
             DvmObject<?> init = doCommand(22301, new ArrayObject(DvmInteger.valueOf(vm, env)));
             log.info("SG UMID 22301 init ret={}", init == null ? "null" : init.getValue());
-            DvmObject<?> tokenObj = doCommand(22302, new ArrayObject(
-                    DvmInteger.valueOf(vm, env), DvmBoolean.valueOf(vm, true)));
-            String token = tokenObj == null || tokenObj.getValue() == null
-                    ? "" : String.valueOf(tokenObj.getValue());
-            boolean valid = token.length() == 32 || (token.length() == 24 && !token.matches("0+"));
-            log.info("SG UMID 22302 token len={} valid={}", token.length(), valid);
-            return valid ? token : "";
+
+            // 22301 已触发初始化。worker 的 22302 用 SVC 截获，主线程不再读 22302，
+            // 避免 unidbg 在 Function64 返回 jobject 时把哈希当指针。
+            hookWorkerCommandRead();
+            String token = TaobaoJni.preferredUmt();
+            // 给 native 回调/网络任务一个短暂窗口，让内部状态尽量推进。
+            long deadline = System.currentTimeMillis() + 800;
+            while (System.currentTimeMillis() < deadline) {
+                String callback = TaobaoJni.takeUmidCallbackToken();
+                if (callback != null && !callback.trim().isEmpty()) token = callback.trim();
+                if (threadDispatcherEnabled) {
+                    try {
+                        emulator.getThreadDispatcher().runThreads(80, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    } catch (Throwable ignored) { }
+                } else {
+                    Thread.sleep(50);
+                }
+            }
+            boolean plausible = token.length() == 32 || (token.length() == 24 && !token.matches("0+"));
+            log.info("SG UMID result token len={} plausibleFormat={} callbackCode={}",
+                    token.length(), plausible, TaobaoJni.lastUmidCallbackCode());
+            return plausible ? token : "";
         } catch (Throwable t) {
             log.warn("SG UMID 初始化链路异常: {}", t.getMessage());
             return "";
+        } finally {
+            // 22302 截获只服务于初始化；随后 70102/20102 走未改写的原入口。
+            unhookWorkerCommandRead();
+            try {
+                emulator.getThreadDispatcher().getTaskList().clear();
+                emulator.getSyscallHandler().setEnableThreadDispatcher(false);
+            } catch (Throwable ignored) { }
+            // 恢复入口后先空跑一次，让 unicorn 丢弃仍含 svc 的旧 TB。
+            for (int i = 0; i < 3; i++) {
+                try {
+                    doCommand(22302, new ArrayObject(
+                            DvmInteger.valueOf(vm, env), DvmBoolean.valueOf(vm, true)));
+                    break;
+                } catch (Throwable t) {
+                    log.debug("unhook 后刷新入口第 {} 次失败: {}", i + 1, t.toString());
+                }
+            }
         }
     }
 

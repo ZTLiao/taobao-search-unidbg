@@ -21,7 +21,7 @@ import java.nio.file.StandardCopyOption;
  *   - SO 相对路径在 jar 内不存在 -> loadLibrary 失败
  *
  * 现在资源随工程打包：
- *   src/main/resources/native/arm64-v8a/libsgmainso-6.8.261102.so
+ *   src/main/resources/native/arm64-v8a/libsgmainso-6.8.260901.so
  *   src/main/resources/native/arm64-v8a/libsgmain.so
  *   src/main/resources/native/totem/yw_1222.jpg (+ _midability)
  *   src/main/resources/native/com.taobao.taobao.apk   (91M 官方包)
@@ -39,7 +39,7 @@ public final class SgPaths {
 
     /** classpath 资源根（jar 内路径，无前导 /） */
     public static final String CP_ROOT = "native";
-    public static final String CP_SO = CP_ROOT + "/arm64-v8a/libsgmainso-6.8.261102.so";
+    public static final String CP_SO = CP_ROOT + "/arm64-v8a/libsgmainso-6.8.260901.so";
     public static final String CP_MAIN_ZIP = CP_ROOT + "/arm64-v8a/libsgmain.so";
     public static final String CP_TOTEM = CP_ROOT + "/totem/yw_1222.jpg";
     public static final String CP_TOTEM_MID = CP_ROOT + "/totem/yw_1222_midability.jpg";
@@ -47,7 +47,7 @@ public final class SgPaths {
 
     /** 开发期工作区相对路径（保持历史常量名，供 SgProbe 等引用） */
     public static final String RES = "src/main/resources/native";
-    public static final String SO = RES + "/arm64-v8a/libsgmainso-6.8.261102.so";
+    public static final String SO = RES + "/arm64-v8a/libsgmainso-6.8.260901.so";
     public static final String MAIN_ZIP = RES + "/arm64-v8a/libsgmain.so";
     public static final String TOTEM = RES + "/totem/yw_1222.jpg";
     public static final String TOTEM_MID = RES + "/totem/yw_1222_midability.jpg";
@@ -78,8 +78,13 @@ public final class SgPaths {
         return abs(CP_SO, SO);
     }
 
-    /** libsgmain.so 插件 zip 绝对路径 */
-    public static String mainZipPath() { return abs(CP_MAIN_ZIP, MAIN_ZIP); }
+    /** libsgmain.so 插件 zip 绝对路径（可用 -Dunidbg.main-zip-path 覆盖以匹配 SO 版本） */
+    public static String mainZipPath() {
+        String override = firstNonBlank(System.getProperty("unidbg.mainZipPath"),
+                System.getProperty("unidbg.main-zip-path"));
+        if (override != null && new File(override).exists()) return new File(override).getAbsolutePath();
+        return abs(CP_MAIN_ZIP, MAIN_ZIP);
+    }
 
     /** yw_1222.jpg 图腾绝对路径 */
     public static String totemPath() { return abs(CP_TOTEM, TOTEM); }

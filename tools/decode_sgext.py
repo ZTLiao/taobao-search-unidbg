@@ -15,38 +15,92 @@
   python tools/decode_sgext.py --b64 JBO...
 """
 
+import argparse
 import base64
+import hashlib
+import json
 import sys
+from pathlib import Path
 
 
 def decode(raw: bytes):
     if len(raw) < 32 or raw[0] != 0x24:
-        raise ValueError("not an x-sgext blob (magic=%02x len=%d)" % (raw[0], len(raw)))
-    key = bytes((raw[2] ^ 0x23, raw[3] ^ 0x31))
-    body = bytes(b ^ key[(i - 31) % 2] for i, b in enumerate(raw[31:], start=31))
+        raise ValueError("not an x-sgext blob (len=%d)" % len(raw))
+    # 记录标记确定两个 key 字节；扫描统计候选，只有唯一多标记支持才解码。
+    candidates = {}
+    for at in range(31, len(raw) - 4):
+        a, b = raw[at] ^ 0x1e, raw[at + 1] ^ 0x6e
+        if raw[at + 4] ^ a != 0x7c:
+            continue
+        pair = (a, b) if (at - 31) % 2 == 0 else (b, a)
+        candidates[pair] = candidates.get(pair, 0) + 1
+    if not candidates:
+        raise ValueError("no recognizable record markers")
+    score = max(candidates.values())
+    winners = [pair for pair, count in candidates.items() if count == score]
+    if score < 2 or len(winners) != 1:
+        raise ValueError("inconclusive XOR key (score=%d ties=%d)" % (score, len(winners)))
+    k0, k1 = winners[0]
+    key = bytes((k0, k1))
+    body = bytes(b ^ key[i % 2] for i, b in enumerate(raw[31:]))
     records = []
-    pos = 0
-    while True:
-        at = body.find(b"\x1e\x6e", pos)
-        if at < 0:
-            break
-        if at + 5 <= len(body) and body[at + 4] == 0x7C:
-            end = body.find(b"\x1e\x6e", at + 5)
-            if end < 0:
-                end = len(body)
-            records.append((body[at + 2], body[at + 3], body[at + 5:end]))
-        pos = at + 2
+    markers = [i for i in range(len(body) - 4)
+               if body[i:i + 2] == b"\x1e\x6e" and body[i + 4] == 0x7c]
+    # Samples end with a bare 1e 6e terminator, not an additional record.
+    data_end = len(body) - 2 if body.endswith(b"\x1e\x6e") else len(body)
+    for i, at in enumerate(markers):
+        end = markers[i + 1] if i + 1 < len(markers) else data_end
+        records.append((body[at + 2], body[at + 3], body[at + 5:end]))
     return key, body, records
 
 
+def summarize(raw):
+    """Redacted offline report; structural matches are not provenance verification."""
+    _, _, records = decode(raw)
+    fields = [{"type": "%02x" % t, "id": "%02x" % i, "length": len(v),
+               "sha256": hashlib.sha256(v).hexdigest()} for t, i, v in records]
+    by_id = {(t, i): v for t, i, v in records}
+    a, b = by_id.get((0x10, 0)), by_id.get((0x12, 7))
+    return {"byteLength": len(raw), "headerCount": raw[1], "records": fields,
+            "sourceVerified": False,
+            "id00ShapeMatches": a is not None and len(a) == 11 and a[0] == a[4] == 0x70,
+            "id07ShapeMatches": b is not None and len(b) >= 135
+            and b"\x6e" in b and b"\x7c" in b and raw[1] == 0x14,
+            "missingObservedRecords": [name for ident, name in
+                                       [((0x10, 0), "10/00"), ((0x12, 7), "12/07 (conditional)")]
+                                       if ident not in by_id]}
+
+
+def compare(reference, actual):
+    """Compare recognized records only, never equate header count with decoded count."""
+    observed = {(r["type"], r["id"]): r for r in actual["records"]}
+    return [{"type": r["type"], "id": r["id"], "referenceLength": r["length"],
+             "actualLength": observed.get((r["type"], r["id"]), {}).get("length", 0),
+             "missingBytes": r["length"] if (r["type"], r["id"]) not in observed else 0}
+            for r in reference["records"]]
+
+
 def main(argv):
-    if len(argv) != 2:
-        print(__doc__)
-        return 2
-    if argv[1].startswith("J"):
-        raw = base64.b64decode(argv[1] + "=" * (-len(argv[1]) % 4))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", nargs="?", help="binary file or legacy base64 argument")
+    parser.add_argument("--b64", help="base64 blob (offline only)")
+    parser.add_argument("--json", action="store_true", help="redacted structural report")
+    parser.add_argument("--compare", help="reference metadata JSON, no replayable signatures")
+    args = parser.parse_args(argv[1:])
+    source = args.b64 or args.source
+    if not source or (args.b64 and args.source):
+        parser.error("provide one file or --b64")
+    if args.b64 or (source.startswith("J") and "/" not in source and "\\" not in source and "." not in source):
+        raw = base64.b64decode(source + "=" * (-len(source) % 4), validate=True)
     else:
-        raw = open(argv[1], "rb").read()
+        raw = Path(source).read_bytes()
+    if args.json or args.compare:
+        report = summarize(raw)
+        if args.compare:
+            reference = json.loads(Path(args.compare).read_text(encoding="utf-8"))
+            report["comparison"] = compare(reference, report)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
     key, body, records = decode(raw)
     print("len=%d fields=%d key=%s" % (len(raw), raw[1], key.hex()))
     print("plain hex: " + body.hex(" "))

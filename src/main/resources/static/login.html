@@ -271,20 +271,13 @@ async function sendCode(){
   const btn=$('btnCode'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>发送中';
   hide('loginStatus');
   try{
-    // App 在发码前先调用 prelogininfo；失败只提示，不阻断发码。
-    const pre = await api('/api/login/prelogin',{method:'POST',body:JSON.stringify(target)});
-    const preOk = !!(pre.ok && pre.data && pre.data.success);
-    if(pre.ok && pre.data && pre.data.needLogout==='true'){
-      await api('/api/login/logout',{method:'POST'});
-      await refreshStatus();
-    }
     const r = await api('/api/login/send-code',{method:'POST',body:JSON.stringify(target)});
     if(!r.ok){ show('loginStatus',r.error,'err'); return; }
     const d=r.data||{};
     if(d.success && d.smsSid){ smsSid=d.smsSid; smsTarget=JSON.stringify(target); $('smsSidPill').style.display='inline-block'; $('smsSidPill').textContent='smsSid：已关联当前号码'; }
     const typ = d.success?'ok':(String(d.ret||'').includes('ILEGEL_SIGN')?'err':'warn');
     show('loginStatus',
-      '<b>预检：</b>'+(preOk?'成功':'已跳过（失败不阻断）')+'<br>'
+      '<b>预检：</b>'+(d.prelogin && d.prelogin.category==='BUSINESS_SUCCESS'?'成功':'未通过，短信未发送')+'<br>'
       +'<b>ret：</b><code>'+esc(d.ret||'无')+'</code><br><b>签名源：</b>'+esc(d.signBackend||'-')
       +'<br><b>诊断：</b>'+esc(JSON.stringify(d.diagnostics||{}))+'<br><b>提示：</b>'+esc(d.hint||''), typ);
   }catch(e){ show('loginStatus','请求失败：'+e.message,'err'); }

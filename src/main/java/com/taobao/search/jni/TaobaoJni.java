@@ -9,6 +9,8 @@ import com.github.unidbg.linux.android.dvm.wrapper.DvmBoolean;
 import com.github.unidbg.linux.android.dvm.wrapper.DvmInteger;
 import com.github.unidbg.linux.android.dvm.wrapper.DvmLong;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 
 /**
@@ -32,6 +34,8 @@ public class TaobaoJni extends AbstractJni {
     private static volatile String devicePackage = PROCESS_NAME;
     private static volatile String deviceVersion = "";
     private static volatile String deviceAndroidId = "";
+    /** 网络接口 MAC：优先 -Dsg.mac，否则由当前 UTDID 确定性派生（模拟设备，非真机身份）。 */
+    private static volatile byte[] deviceMac = new byte[]{0, 0, 0, 0, 0, 0};
     private static volatile String buildManufacturer = "samsung";
     private static volatile String buildBrand = "samsung";
     private static volatile String buildModel = "SM-S9280";
@@ -43,9 +47,17 @@ public class TaobaoJni extends AbstractJni {
             "samsung/SM-S9280/SM-S9280:14/UP1A.231005.007/S9280ZCS3BXK2:user/release-keys";
     private static volatile com.github.unidbg.AndroidEmulator emulator;
     private static volatile DvmObject<?> sensorListener;
+    private static final java.util.Map<String, DvmObject<?>> requestStListeners =
+            new java.util.concurrent.ConcurrentHashMap<String, DvmObject<?>>();
+    private static final String SET_REQUEST_ST_LISTENER =
+            "mtopsdk/mtop/intf/MtopSetting->setMtopRequestStListener(Ljava/lang/String;Lmtopsdk/mtop/common/MtopRequestStListener;)V";
+
+    /** 只读探针回调：默认 null，不影响生产签名行为。 */
+    public static volatile java.util.function.BiConsumer<String, String> PROBE_MAP_PUT;
 
     public static void setEmulator(com.github.unidbg.AndroidEmulator emu) {
         emulator = emu;
+        requestStListeners.clear();
     }
 
     /** 给 SG 传感器采集线程回调一条假事件，避免 x-gst 因无事件而不产出。 */
@@ -94,6 +106,41 @@ public class TaobaoJni extends AbstractJni {
         devicePackage = pkgName == null || pkgName.isEmpty() ? PROCESS_NAME : pkgName;
         deviceVersion = version == null ? "" : version;
         deviceAndroidId = androidId == null ? "" : androidId;
+        deviceMac = resolveMac(deviceUtdid);
+    }
+
+    /** 模拟设备 MAC：显式配置优先；否则从 UTDID 哈希派生，保证同一画像每次相同且非全零。 */
+    private static byte[] resolveMac(String utdid) {
+        String configured = System.getProperty("sg.mac", "");
+        if (configured.matches("(?i)^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$")) {
+            String[] parts = configured.toLowerCase().split("[:-]");
+            byte[] out = new byte[6];
+            for (int i = 0; i < 6; i++) out[i] = (byte) Integer.parseInt(parts[i], 16);
+            return out;
+        }
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest((utdid == null ? "" : utdid).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] out = Arrays.copyOf(hash, 6);
+            out[0] = (byte) ((out[0] | 0x02) & 0xfe); // locally administered, unicast
+            return out;
+        } catch (NoSuchAlgorithmException e) {
+            return new byte[]{0x02, 0, 0, 0, 0, 1};
+        }
+    }
+
+    /** 供 IOResolver 把 /sys/class/net/&lt;iface&gt;/address 映射成同一份 MAC。 */
+    public static byte[] macAddress() {
+        return Arrays.copyOf(deviceMac, deviceMac.length);
+    }
+
+    public static String macText() {
+        StringBuilder sb = new StringBuilder(17);
+        for (byte b : deviceMac) {
+            if (sb.length() > 0) sb.append(':');
+            sb.append(String.format("%02x", b & 0xff));
+        }
+        return sb.toString();
     }
 
     // 简单场景：用 char[] 填充
@@ -190,6 +237,8 @@ public class TaobaoJni extends AbstractJni {
                 return vm.resolveClass(
                         "com/alibaba/wireless/security/middletierplugin/open/sensor/SensorEventWrapper")
                         .newObject(null);
+            case "com/alibaba/wireless/security/sgxdatainit/SGXDataInit-><init>()V":
+                return vm.resolveClass("com/alibaba/wireless/security/sgxdatainit/SGXDataInit").newObject(null);
             case "android/view/MotionEvent-><init>()V":
                 return vm.resolveClass("android/view/MotionEvent").newObject(null);
             default:
@@ -216,6 +265,8 @@ public class TaobaoJni extends AbstractJni {
                 return vm.resolveClass(
                         "com/alibaba/wireless/security/middletierplugin/open/sensor/SensorEventWrapper")
                         .newObject(null);
+            case "com/alibaba/wireless/security/sgxdatainit/SGXDataInit-><init>()V":
+                return vm.resolveClass("com/alibaba/wireless/security/sgxdatainit/SGXDataInit").newObject(null);
             case "android/view/MotionEvent-><init>()V":
                 return vm.resolveClass("android/view/MotionEvent").newObject(null);
             default:
@@ -242,6 +293,8 @@ public class TaobaoJni extends AbstractJni {
                 return 10102;
             case "android/os/Build$VERSION->SDK_INT:I":
                 return buildSdk;
+            case "android/os/Build$VERSION->PREVIEW_SDK_INT:I":
+                return 0;
             default:
                 return traceMissing(signature, super.getStaticIntField(vm, dvmClass, signature));
         }
@@ -255,6 +308,8 @@ public class TaobaoJni extends AbstractJni {
             case "android/os/Build$VERSION->SDK_INT:I":
                 return DvmInteger.valueOf(vm, buildSdk);
             // ===== Build 设备指纹：与模拟画像同源 =====
+            case "android/app/ActivityThread->sCurrentActivityThread:Landroid/app/ActivityThread;":
+                return vm.resolveClass("android/app/ActivityThread").newObject(null);
             case "android/os/Build->MANUFACTURER:Ljava/lang/String;":
                 return new StringObject(vm, buildManufacturer);
             case "android/os/Build->BRAND:Ljava/lang/String;":
@@ -325,6 +380,87 @@ public class TaobaoJni extends AbstractJni {
         if (signature.startsWith("com/alibaba/wireless/security/securitybody/SecurityBodyAdapter->doAdapter")) {
             return new StringObject(vm, "");
         }
+        if ("com/taobao/wireless/security/adapter/common/SPUtility2->readSS(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
+            return new StringObject(vm, "");
+        }
+        if ("android/provider/Settings$System->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;".equals(signature)
+                || "android/provider/Settings$Secure->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
+            return new StringObject(vm, "");
+        }
+        if (signature.startsWith("com/alibaba/one/android/sdk/OneMain->play(IIILjava/lang/Object;)Ljava/lang/Object;")) {
+            if (Boolean.getBoolean("sg.trace.jni")) {
+                int a = varArg.getIntArg(0), b = varArg.getIntArg(1), c = varArg.getIntArg(2);
+                DvmObject<?> o = varArg.getObjectArg(3);
+                System.out.println("[SG_PLAY] " + a + "," + b + ",0x" + Integer.toHexString(c)
+                        + " arg=" + (o == null ? "null" : o.getObjectType().getName()
+                        + "=" + String.valueOf(o.getValue())));
+            }
+            // smali OneMain.play: mContext 为空或 playNative 抛异常时返回 null，不是空串。
+            return null;
+        }
+        // native UMID/埋点同步 HTTP 桥（DataReportJniBridge -> HttpClientUtils）。
+        // 返回值契约来自反编译：responseCode + "|" + body（失败时为异常文本）。
+        if ("com/alibaba/minilibc/android/DataReportJniBridge->sendReportBridgeHttps(Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
+            return new StringObject(vm, httpBridge(
+                    stringArg(varArg.getObjectArg(0)), null, bytesArg(varArg.getObjectArg(1))));
+        }
+        if ("com/alibaba/minilibc/android/DataReportJniBridge->sendReportBridgeHttps(Ljava/lang/String;Ljava/util/Map;[B)Ljava/lang/String;".equals(signature)) {
+            return new StringObject(vm, httpBridge(
+                    stringArg(varArg.getObjectArg(0)), mapArg(varArg.getObjectArg(1)),
+                    bytesArg(varArg.getObjectArg(2))));
+        }
+        if ("com/alibaba/minilibc/android/DataReportJniBridge->sendReportBridge(Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
+            String keyindex = stringArg(varArg.getObjectArg(1));
+            if (keyindex != null && !keyindex.isEmpty()) headers.put("keyindex", keyindex);
+            return new StringObject(vm, httpBridge(
+                    stringArg(varArg.getObjectArg(0)), headers, bytesArg(varArg.getObjectArg(2))));
+        }
+        if (DO_COMMAND_NATIVE.equals(signature) && isWorkerThread()) {
+            int cmd = varArg.getIntArg(0);
+            if (cmd == 22302) {
+                if (Boolean.getBoolean("sg.trace.jni")) {
+                    System.out.println("[SG_WORKER_CMD] 22302 -> preferredUmt len=" + preferredUmt.length());
+                }
+                return new StringObject(vm, preferredUmt);
+            }
+        }
+        if ("com/alibaba/one/android/inner/DeviceInfoCapturerFull->getUid(Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
+            return new StringObject(vm, "10001");
+        }
+        if ("android/content/pm/PackageManager->getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;".equals(signature)) {
+            return new ApplicationInfo(vm);
+        }
+        if ("com/alibaba/one/android/inner/DeviceInfoCapturer->doCommandForString(I)Ljava/lang/String;".equals(signature)) {
+            return new StringObject(vm, deviceInfoString(varArg.getIntArg(0)));
+        }
+        if ("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->sendReportBridgeHttps(Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
+            String keyindex = stringArg(varArg.getObjectArg(1));
+            if (keyindex != null && !keyindex.isEmpty()) headers.put("keyindex", keyindex);
+            return new StringObject(vm, httpBridge(
+                    stringArg(varArg.getObjectArg(0)), headers, bytesArg(varArg.getObjectArg(2))));
+        }
+        if ("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->sendReportBridge(Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
+            String keyindex = stringArg(varArg.getObjectArg(1));
+            if (keyindex != null && !keyindex.isEmpty()) headers.put("keyindex", keyindex);
+            return new StringObject(vm, httpBridge(
+                    stringArg(varArg.getObjectArg(0)), headers, bytesArg(varArg.getObjectArg(2))));
+        }
+        if ("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->sendReportBridge(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;[B)Ljava/lang/String;".equals(signature)) {
+            java.util.Map<String, String> headers = mapArg(varArg.getObjectArg(2));
+            String keyindex = stringArg(varArg.getObjectArg(1));
+            if (keyindex != null && !keyindex.isEmpty()) headers.put("keyindex", keyindex);
+            return new StringObject(vm, httpBridge(
+                    stringArg(varArg.getObjectArg(0)), headers, bytesArg(varArg.getObjectArg(3))));
+        }
+        if ("android/net/Uri->parse(Ljava/lang/String;)Landroid/net/Uri;".equals(signature)) {
+            return vm.resolveClass("android/net/Uri").newObject(stringArg(varArg.getObjectArg(0)));
+        }
+        if ("com/alibaba/one/android/inner/DeviceInfoCapturerFull->doCommandForString(I)Ljava/lang/String;".equals(signature)) {
+            return new StringObject(vm, deviceInfoString(varArg.getIntArg(0)));
+        }
         // 设备信息采集：按 libsgmain 插件 dex 的命令号表返回真实语义值
         if (DEVICE_INFO_SIG.equals(signature)) {
             int cmd = varArg.getIntArg(0);
@@ -390,6 +526,77 @@ public class TaobaoJni extends AbstractJni {
                 DvmObject<?> spk = vaList.getObjectArg(1);
                 return new StringObject(vm, spk == null ? "" : SP_STORE.getOrDefault(String.valueOf(spk.getValue()), ""));
             default:
+                if (signature.startsWith("com/alibaba/one/android/sdk/OneMain->play(IIILjava/lang/Object;)Ljava/lang/Object;")) {
+                    if (Boolean.getBoolean("sg.trace.jni")) {
+                        int a = vaList.getIntArg(0), b = vaList.getIntArg(1), c = vaList.getIntArg(2);
+                        DvmObject<?> o = vaList.getObjectArg(3);
+                        System.out.println("[SG_PLAY] " + a + "," + b + ",0x" + Integer.toHexString(c)
+                                + " arg=" + (o == null ? "null" : o.getObjectType().getName()
+                                + "=" + String.valueOf(o.getValue())));
+                    }
+                    // 与 OneMain.smali 的 play() 一致：失败返回 null。
+                    return null;
+                }
+                if ("com/taobao/wireless/security/adapter/common/SPUtility2->readSS(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
+                    return new StringObject(vm, "");
+                }
+                if ("android/provider/Settings$System->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;".equals(signature)
+                        || "android/provider/Settings$Secure->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
+                    return new StringObject(vm, "");
+                }
+                if ("com/alibaba/minilibc/android/DataReportJniBridge->sendReportBridgeHttps(Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
+                    return new StringObject(vm, httpBridge(
+                            stringArg(vaList.getObjectArg(0)), null, bytesArg(vaList.getObjectArg(1))));
+                }
+                if ("com/alibaba/minilibc/android/DataReportJniBridge->sendReportBridgeHttps(Ljava/lang/String;Ljava/util/Map;[B)Ljava/lang/String;".equals(signature)) {
+                    return new StringObject(vm, httpBridge(
+                            stringArg(vaList.getObjectArg(0)), mapArg(vaList.getObjectArg(1)),
+                            bytesArg(vaList.getObjectArg(2))));
+                }
+                if ("com/alibaba/minilibc/android/DataReportJniBridge->sendReportBridge(Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
+                    java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
+                    String keyindex = stringArg(vaList.getObjectArg(1));
+                    if (keyindex != null && !keyindex.isEmpty()) headers.put("keyindex", keyindex);
+                    return new StringObject(vm, httpBridge(
+                            stringArg(vaList.getObjectArg(0)), headers, bytesArg(vaList.getObjectArg(2))));
+                }
+                if (DO_COMMAND_NATIVE.equals(signature) && isWorkerThread()) {
+                    int cmd = vaList.getIntArg(0);
+                    if (cmd == 22302) return new StringObject(vm, preferredUmt);
+                }
+                if ("com/alibaba/one/android/inner/DeviceInfoCapturerFull->getUid(Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
+                    return new StringObject(vm, "10001");
+                }
+                if ("android/content/pm/PackageManager->getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;".equals(signature)) {
+                    return new ApplicationInfo(vm);
+                }
+                if ("com/alibaba/one/android/inner/DeviceInfoCapturer->doCommandForString(I)Ljava/lang/String;".equals(signature)) {
+                    return new StringObject(vm, deviceInfoString(vaList.getIntArg(0)));
+                }
+                if ("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->sendReportBridgeHttps(Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
+                    java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
+                    String keyindex = stringArg(vaList.getObjectArg(1));
+                    if (keyindex != null && !keyindex.isEmpty()) headers.put("keyindex", keyindex);
+                    return new StringObject(vm, httpBridge(
+                            stringArg(vaList.getObjectArg(0)), headers, bytesArg(vaList.getObjectArg(2))));
+                }
+                if ("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->sendReportBridge(Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
+                    java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
+                    String keyindex = stringArg(vaList.getObjectArg(1));
+                    if (keyindex != null && !keyindex.isEmpty()) headers.put("keyindex", keyindex);
+                    return new StringObject(vm, httpBridge(
+                            stringArg(vaList.getObjectArg(0)), headers, bytesArg(vaList.getObjectArg(2))));
+                }
+                if ("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->sendReportBridge(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;[B)Ljava/lang/String;".equals(signature)) {
+                    java.util.Map<String, String> headers = mapArg(vaList.getObjectArg(2));
+                    String keyindex = stringArg(vaList.getObjectArg(1));
+                    if (keyindex != null && !keyindex.isEmpty()) headers.put("keyindex", keyindex);
+                    return new StringObject(vm, httpBridge(
+                            stringArg(vaList.getObjectArg(0)), headers, bytesArg(vaList.getObjectArg(3))));
+                }
+                if ("com/alibaba/one/android/inner/DeviceInfoCapturerFull->doCommandForString(I)Ljava/lang/String;".equals(signature)) {
+                    return new StringObject(vm, deviceInfoString(vaList.getIntArg(0)));
+                }
                 if (DEVICE_INFO_SIG.equals(signature)) {
                     int cmd = vaList.getIntArg(0);
                     String v = deviceInfoString(cmd);
@@ -424,7 +631,26 @@ public class TaobaoJni extends AbstractJni {
     public static final String BUILD_DISPLAY = "V14.0.5.0.TKQCNXM";
 
     @Override
+    public long callStaticLongMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
+        if ("android/os/SystemClock->elapsedRealtime()J".equals(signature)) {
+            return System.nanoTime() / 1_000_000L;
+        }
+        return traceMissing(signature, super.callStaticLongMethod(vm, dvmClass, signature, varArg));
+    }
+
+    @Override
+    public long callStaticLongMethodV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
+        if ("android/os/SystemClock->elapsedRealtime()J".equals(signature)) {
+            return System.nanoTime() / 1_000_000L;
+        }
+        return traceMissing(signature, super.callStaticLongMethodV(vm, dvmClass, signature, vaList));
+    }
+
+    @Override
     public boolean callStaticBooleanMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
+        if ("com/taobao/wireless/security/adapter/common/SPUtility2->writeSS(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z".equals(signature)) {
+            return true;
+        }
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false; // 监控/全链路采集开关：模拟环境统一关闭
         }
@@ -440,6 +666,9 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public boolean callStaticBooleanMethodV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
+        if ("com/taobao/wireless/security/adapter/common/SPUtility2->writeSS(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z".equals(signature)) {
+            return true;
+        }
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false;
         }
@@ -482,6 +711,12 @@ public class TaobaoJni extends AbstractJni {
             Object it = dvmObject.getValue();
             return it instanceof java.util.Iterator && ((java.util.Iterator<?>) it).hasNext();
         }
+        if ("java/util/Map->isEmpty()Z".equals(signature)
+                || "java/util/HashMap->isEmpty()Z".equals(signature)
+                || "android/util/ArrayMap->isEmpty()Z".equals(signature)) {
+            Object v = dvmObject.getValue();
+            return !(v instanceof java.util.Map) || ((java.util.Map<?, ?>) v).isEmpty();
+        }
         if ("java/util/Map->containsKey(Ljava/lang/Object;)Z".equals(signature)
                 || "java/util/HashMap->containsKey(Ljava/lang/Object;)Z".equals(signature)) {
             Object mapObj = dvmObject.getValue();
@@ -504,6 +739,12 @@ public class TaobaoJni extends AbstractJni {
             Object v = dvmObject.getValue();
             return v instanceof Boolean && (Boolean) v;
         }
+        if ("java/util/Map->isEmpty()Z".equals(signature)
+                || "java/util/HashMap->isEmpty()Z".equals(signature)
+                || "android/util/ArrayMap->isEmpty()Z".equals(signature)) {
+            Object v = dvmObject.getValue();
+            return !(v instanceof java.util.Map) || ((java.util.Map<?, ?>) v).isEmpty();
+        }
         if (signature.startsWith("android/hardware/SensorManager->registerListener")) {
             sensorListener = vaList.getObjectArg(0);
             dispatchSensorEvent();
@@ -523,14 +764,26 @@ public class TaobaoJni extends AbstractJni {
                 || sig.startsWith("android/view/Display->getMetrics")
                 || sig.startsWith("android/view/Display->getRealMetrics")
                 || sig.startsWith("android/hardware/SensorManager->unregisterListener")
-                || sig.startsWith("com/taobao/dp/util/CallbackHelper->onUpdated")
                 || sig.startsWith("com/alibaba/wireless/security/securitybody/ApmSecurityBodyPluginAdapter->monitor")
+                || sig.startsWith("com/alibaba/wireless/security/open/edgecomputing/ECMiscInfo->register")
+                || sig.startsWith("com/alibaba/wireless/security/sgxdatainit/SGXDataInit->initPlugin")
+                || sig.startsWith("com/alibaba/minilibc/android/DataReportJniBridge->initialize")
+                || sig.startsWith("com/alibaba/one/android/inner/DeviceInfoCapturerFull->initialize")
+                || sig.startsWith("com/alibaba/one/android/inner/DeviceInfoCapturer->initialize")
                 || sig.startsWith("com/alibaba/one/android/inner/UserTrackBridge->")
                 || sig.startsWith("com/alibaba/wireless/security/framework/utils/UserTrackMethodJniBridge->");
     }
 
     @Override
     public void callStaticVoidMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
+        if (SET_REQUEST_ST_LISTENER.equals(signature)) {
+            registerRequestStListener(vm, varArg.getObjectArg(0), varArg.getObjectArg(1));
+            return;
+        }
+        if ("com/alibaba/one/android/sdk/OneMain->initialize(Landroid/content/Context;)V".equals(signature)) {
+            pendingOneMainContext = varArg.getObjectArg(0);
+            return;
+        }
         if (isNotifyLike(signature)) return;
         traceMissing(signature, null);
         super.callStaticVoidMethod(vm, dvmClass, signature, varArg);
@@ -538,13 +791,93 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public void callStaticVoidMethodV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
+        if (SET_REQUEST_ST_LISTENER.equals(signature)) {
+            registerRequestStListener(vm, vaList.getObjectArg(0), vaList.getObjectArg(1));
+            return;
+        }
+        if ("com/alibaba/one/android/sdk/OneMain->initialize(Landroid/content/Context;)V".equals(signature)) {
+            pendingOneMainContext = vaList.getObjectArg(0);
+            return;
+        }
         if (isNotifyLike(signature)) return;
         traceMissing(signature, null);
         super.callStaticVoidMethodV(vm, dvmClass, signature, vaList);
     }
 
+    /** MtopSetting stores this listener on the selected MtopConfig; no synchronous callback occurs. */
+    private static void registerRequestStListener(BaseVM vm, DvmObject<?> instance, DvmObject<?> listener) {
+        String key = instance == null || instance.getValue() == null ? "" : String.valueOf(instance.getValue());
+        if (listener == null) {
+            requestStListeners.remove(key);
+        } else {
+            vm.addGlobalObject(listener);
+            requestStListeners.put(key, listener);
+        }
+    }
+
+    /** 当前请求的受控 UMID；worker 22302 与 sub_10B554 hook 共用。 */
+    private static volatile String preferredUmt = "";
+
+    public static void setPreferredUmt(String umt) {
+        preferredUmt = umt == null ? "" : umt.trim();
+    }
+
+    public static String preferredUmt() { return preferredUmt; }
+
+    private static final String DO_COMMAND_NATIVE =
+            "com/taobao/wireless/security/adapter/JNICLibrary->doCommandNative(I[Ljava/lang/Object;)Ljava/lang/Object;";
+
+    /** worker 线程重入 doCommandNative 时只截获读 token，避开 unidbg 线程 JNI 栈问题。 */
+    private static boolean isWorkerThread() {
+        try {
+            com.github.unidbg.thread.RunnableTask task = emulator.getThreadDispatcher().getRunningTask();
+            return task instanceof com.github.unidbg.thread.ThreadTask;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** OneMain.initialize 在调试线程中触发；延后到主线程执行 initNative，避免并发修改调度器任务表。 */
+    private static volatile DvmObject<?> pendingOneMainContext;
+
+    public static DvmObject<?> takePendingOneMainContext() {
+        DvmObject<?> context = pendingOneMainContext;
+        pendingOneMainContext = null;
+        return context;
+    }
+
+    /** native UMID 初始化完成时通过 CallbackHelper.onUpdated 回传 token。 */
+    public static final java.util.concurrent.CountDownLatch UMID_CALLBACK =
+            new java.util.concurrent.CountDownLatch(1);
+    private static volatile String umidCallbackToken;
+    private static volatile int umidCallbackCode = -1;
+
+    public static String takeUmidCallbackToken() {
+        String value = umidCallbackToken;
+        umidCallbackToken = null;
+        return value;
+    }
+
+    public static int lastUmidCallbackCode() { return umidCallbackCode; }
+
+    private static void captureUmid(int code, DvmObject<?> token) {
+        umidCallbackCode = code;
+        if (token != null && token.getValue() != null) {
+            umidCallbackToken = String.valueOf(token.getValue());
+        }
+        if (Boolean.getBoolean("sg.trace.jni")) {
+            System.out.println("[SG_UMID_CALLBACK] code=" + code + " tokenLen="
+                    + (umidCallbackToken == null ? 0 : umidCallbackToken.length()));
+        }
+        UMID_CALLBACK.countDown();
+    }
+
     @Override
     public void callVoidMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
+        if ("com/taobao/dp/util/CallbackHelper->onUpdated(IILjava/lang/String;)V".equals(signature)) {
+            captureUmid(varArg.getIntArg(1), varArg.getObjectArg(2));
+            return;
+        }
         if (isNotifyLike(signature)) return;
         traceMissing(signature, null);
         super.callVoidMethod(vm, dvmObject, signature, varArg);
@@ -552,9 +885,100 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public void callVoidMethodV(BaseVM vm, DvmObject dvmObject, String signature, VaList vaList) {
+        if ("com/taobao/dp/util/CallbackHelper->onUpdated(IILjava/lang/String;)V".equals(signature)) {
+            captureUmid(vaList.getIntArg(1), vaList.getObjectArg(2));
+            return;
+        }
         if (isNotifyLike(signature)) return;
         traceMissing(signature, null);
         super.callVoidMethodV(vm, dvmObject, signature, vaList);
+    }
+
+    // ===== native HTTP 桥 =====
+    private static String stringArg(DvmObject<?> value) {
+        return value == null || value.getValue() == null ? "" : String.valueOf(value.getValue());
+    }
+
+    private static byte[] bytesArg(DvmObject<?> value) {
+        if (value instanceof ByteArray) return ((ByteArray) value).getValue();
+        if (value != null && value.getValue() instanceof byte[]) return (byte[]) value.getValue();
+        return new byte[0];
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<String, String> mapArg(DvmObject<?> value) {
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<String, String>();
+        if (value != null && value.getValue() instanceof java.util.Map) {
+            for (java.util.Map.Entry<?, ?> e : ((java.util.Map<?, ?>) value.getValue()).entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) {
+                    out.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 复刻 DataReportJniBridge：同步 POST 并由调用方解析 "code|body"。
+     * URL/字节体均由 SG native 生成，服务端不构造 UMID 算法。
+     */
+    private static String httpBridge(String url, java.util.Map<String, String> headers, byte[] body) {
+        if (url == null || url.isEmpty()) return "400|empty url";
+        // Native 在 unidbg 下拿不到 SG 版本，URL 的 sv 为空/"(null)"；
+        // 该参数进入 UMID 请求签名域，必须补成当前 SO 的 SDK 版本。
+        if (url.contains("ynuf.aliapp.org") || url.contains("mum.alibabachengdun.com")) {
+            url = url.replace("sv=(null)", "sv=" + com.taobao.search.config.TaobaoConstants.SG_SDK_VERSION)
+                    .replaceAll("([?&])sv=(?=&|$)", "$1sv="
+                            + com.taobao.search.config.TaobaoConstants.SG_SDK_VERSION);
+        }
+        java.net.HttpURLConnection conn = null;
+        try {
+            conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            conn.setConnectTimeout(11000);
+            conn.setReadTimeout(11000);
+            conn.setRequestMethod("POST");
+            conn.setUseCaches(false);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "text/plain;charset=UTF-8");
+            conn.setRequestProperty("Accept-Charset", "UTF-8");
+            if (headers != null) {
+                for (java.util.Map.Entry<String, String> e : headers.entrySet()) {
+                    conn.setRequestProperty(e.getKey(), e.getValue());
+                }
+            }
+            if (body != null && body.length > 0) conn.getOutputStream().write(body);
+            int code = conn.getResponseCode();
+            java.io.InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            if (in != null) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                in.close();
+            }
+            String response = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            log.info("[SG_NET] {} -> {} bytes={} responseLen={}",
+                    url, code, body == null ? 0 : body.length, response.length());
+            if (url.contains("ynuf.aliapp.org") && !"false".equalsIgnoreCase(
+                    System.getProperty("sg.umid.adopt-ck", "true"))) {
+                java.util.regex.Matcher ck = java.util.regex.Pattern
+                        .compile("\"ck\"\\s*:\\s*\"([0-9a-fA-F]{32})\"").matcher(response);
+                if (ck.find()) {
+                    preferredUmt = ck.group(1);
+                    log.info("[SG_NET] 采纳服务端 ck 作为本次 UMID len={}", preferredUmt.length());
+                }
+            }
+            if (Boolean.getBoolean("sg.trace.net")) {
+                log.info("[SG_NET_REQ] {}", body == null ? "" : new String(body, java.nio.charset.StandardCharsets.UTF_8));
+                log.info("[SG_NET_RESP] {} {}", conn.getHeaderFields(), response);
+            }
+            return code + "|" + response;
+        } catch (Throwable t) {
+            log.warn("[SG_NET] {} 失败: {}", url, t.toString());
+            return "1002|" + t;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     // ===== SPUtility2 内存持久化（native 侧 SharedPreferences 桥）=====
@@ -563,8 +987,10 @@ public class TaobaoJni extends AbstractJni {
     @Override
     public int callIntMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
         traceCall(signature);
+        if (signature.contains("checkSelfPermission") || signature.contains("checkCallingOrSelfPermission")) return 0;
         if ("java/util/Map->size()I".equals(signature)
                 || "java/util/HashMap->size()I".equals(signature)
+                || "android/util/ArrayMap->size()I".equals(signature)
                 || "java/util/Set->size()I".equals(signature)
                 || "java/util/List->size()I".equals(signature)
                 || "java/util/ArrayList->size()I".equals(signature)) {
@@ -593,6 +1019,7 @@ public class TaobaoJni extends AbstractJni {
     @Override
     public int callIntMethodV(BaseVM vm, DvmObject dvmObject, String signature, VaList vaList) {
         traceCall(signature);
+        if (signature.contains("checkSelfPermission") || signature.contains("checkCallingOrSelfPermission")) return 0;
         if ("android/hardware/Sensor->getType()I".equals(signature)) {
             Object v = dvmObject.getValue();
             return v instanceof Number ? ((Number) v).intValue() : 1;
@@ -614,6 +1041,14 @@ public class TaobaoJni extends AbstractJni {
                 return 0;
             case "com/alibaba/wireless/security/framework/utils/UserTrackMethodJniBridge->utAvaiable()I":
                 return 0; // UT 埋点不可用
+            case "com/alibaba/wireless/security/framework/utils/UserTrackMethodJniBridge->addUtRecord(Ljava/lang/String;IILjava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I":
+                return 0;
+            case "com/alibaba/one/android/inner/UserTrackBridge->isUtAvaiable()I":
+                return 1;
+            case "com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->registerAccsListnerBridge()I":
+            case "com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->registerOrangeListenerBridge()I":
+            case "com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->registerWindVaneListenerBridge()I":
+                return 0;
             case "com/taobao/wireless/security/adapter/umid/UmidAdapter->umidInitAdapter(I)I":
                 // 真机实现调用 UMIDComponent.initUMIDSync(env) 成功后返回 1。
                 // unidbg 里 UMID native 态由 10101/70102 链路自身累积，这里返回 1 表示已就绪。
@@ -642,6 +1077,14 @@ public class TaobaoJni extends AbstractJni {
         switch (signature) {
             case "com/uc2/crashsdk/JNIBridge->registerInfoCallback(Ljava/lang/String;IJI)I":
             case "com/alibaba/wireless/security/framework/utils/UserTrackMethodJniBridge->utAvaiable()I":
+                return 0;
+            case "com/alibaba/wireless/security/framework/utils/UserTrackMethodJniBridge->addUtRecord(Ljava/lang/String;IILjava/lang/String;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I":
+                return 0;
+            case "com/alibaba/one/android/inner/UserTrackBridge->isUtAvaiable()I":
+                return 1;
+            case "com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->registerAccsListnerBridge()I":
+            case "com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->registerOrangeListenerBridge()I":
+            case "com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->registerWindVaneListenerBridge()I":
                 return 0;
             case "com/taobao/wireless/security/adapter/umid/UmidAdapter->umidInitAdapter(I)I":
                 return 1;
@@ -711,7 +1154,9 @@ public class TaobaoJni extends AbstractJni {
             return vm.resolveClass("java/lang/ClassLoader").newObject(null);
         }
         if ("java/lang/ClassLoader->findClass(Ljava/lang/String;)Ljava/lang/Class;".equals(signature)) {
-            return vm.resolveClass(String.valueOf(varArg.getObjectArg(0).getValue()));
+            String name = String.valueOf(varArg.getObjectArg(0).getValue());
+            if (Boolean.getBoolean("sg.trace.jni")) System.out.println("[SG_FIND_CLASS] " + name);
+            return vm.resolveClass(name);
         }
         if (signature.startsWith("android/view/MotionEvent->obtain")) {
             return vm.resolveClass("android/view/MotionEvent").newObject(null);
@@ -735,6 +1180,16 @@ public class TaobaoJni extends AbstractJni {
             }
             if (m.startsWith("isNativeMethod()")) return DvmBoolean.valueOf(vm, false);
             if (m.startsWith("getLineNumber()")) return DvmInteger.valueOf(vm, 0);
+        }
+        if ("java/util/Map->get(Ljava/lang/Object;)Ljava/lang/Object;".equals(signature)
+                || "java/util/HashMap->get(Ljava/lang/Object;)Ljava/lang/Object;".equals(signature)
+                || "android/util/ArrayMap->get(Ljava/lang/Object;)Ljava/lang/Object;".equals(signature)) {
+            Object mapObj = dvmObject.getValue();
+            Object k = varArg.getObjectArg(0);
+            Object o = mapObj instanceof java.util.Map && k instanceof DvmObject
+                    ? ((java.util.Map<?, ?>) mapObj).get(((DvmObject<?>) k).getValue()) : null;
+            return o instanceof DvmObject ? (DvmObject<?>) o
+                    : vm.resolveClass("java/lang/Object").newObject(o);
         }
         if ("java/util/List->get(I)Ljava/lang/Object;".equals(signature)
                 || "java/util/ArrayList->get(I)Ljava/lang/Object;".equals(signature)) {
@@ -762,6 +1217,13 @@ public class TaobaoJni extends AbstractJni {
             if ("phone".equals(svc)) return vm.resolveClass("android/telephony/TelephonyManager").newObject(null);
             if ("activity".equals(svc)) return vm.resolveClass("android/app/ActivityManager").newObject(null);
             return vm.resolveClass("java/lang/Object").newObject(null);
+        }
+        if ("android/content/Context->getContentResolver()Landroid/content/ContentResolver;".equals(signature)
+                || "android/content/ContextWrapper->getContentResolver()Landroid/content/ContentResolver;".equals(signature)) {
+            return vm.resolveClass("android/content/ContentResolver").newObject(null);
+        }
+        if ("android/content/ContentResolver->query(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;".equals(signature)) {
+            return null;
         }
         if (signature.startsWith("android/view/WindowManager->getDefaultDisplay")) {
             return vm.resolveClass("android/view/Display").newObject(null);
@@ -876,6 +1338,8 @@ public class TaobaoJni extends AbstractJni {
                 String key = k == null ? "" : String.valueOf(((DvmObject) k).getValue());
                 String val = v == null ? "" : String.valueOf(((DvmObject) v).getValue());
                 System.out.println("[JNI] HashMap.put(" + key + ", len=" + val.length() + ")");
+                java.util.function.BiConsumer<String, String> probe = PROBE_MAP_PUT;
+                if (probe != null) probe.accept(key, val);
                 return new StringObject(vm, String.valueOf(
                         ((java.util.Map<String, Object>) mapObj).put(key, val)));
             }
@@ -950,6 +1414,13 @@ public class TaobaoJni extends AbstractJni {
                 return new StringObject(vm, "{}");
             case "java/lang/ClassLoader->loadClass(Ljava/lang/String;)Ljava/lang/Class;":
                 return vm.resolveClass(String.valueOf(varArg.getObjectArg(0).getValue())).newObject(null);
+            case "android/content/pm/PackageManager->getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;":
+                return new ApplicationInfo(vm);
+            case "android/content/Context->getContentResolver()Landroid/content/ContentResolver;":
+            case "android/content/ContextWrapper->getContentResolver()Landroid/content/ContentResolver;":
+                return vm.resolveClass("android/content/ContentResolver").newObject(null);
+            case "android/content/ContentResolver->query(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;":
+                return null;
             default:
                 return traceMissing(signature, super.callObjectMethod(vm, dvmObject, signature, varArg));
         }
@@ -969,6 +1440,21 @@ public class TaobaoJni extends AbstractJni {
         // 通用 ClassLoader 获取（V 版本）
         if (signature.endsWith("->getClassLoader()Ljava/lang/ClassLoader;")) {
             return vm.resolveClass("java/lang/ClassLoader").newObject(null);
+        }
+        if ("java/lang/ClassLoader->findClass(Ljava/lang/String;)Ljava/lang/Class;".equals(signature)) {
+            String name = String.valueOf(vaList.getObjectArg(0).getValue());
+            if (Boolean.getBoolean("sg.trace.jni")) System.out.println("[SG_FIND_CLASS_V] " + name);
+            return vm.resolveClass(name);
+        }
+        if ("java/util/Map->get(Ljava/lang/Object;)Ljava/lang/Object;".equals(signature)
+                || "java/util/HashMap->get(Ljava/lang/Object;)Ljava/lang/Object;".equals(signature)
+                || "android/util/ArrayMap->get(Ljava/lang/Object;)Ljava/lang/Object;".equals(signature)) {
+            Object mapObj = dvmObject.getValue();
+            Object k = vaList.getObjectArg(0);
+            Object o = mapObj instanceof java.util.Map && k instanceof DvmObject
+                    ? ((java.util.Map<?, ?>) mapObj).get(((DvmObject<?>) k).getValue()) : null;
+            return o instanceof DvmObject ? (DvmObject<?>) o
+                    : vm.resolveClass("java/lang/Object").newObject(o);
         }
         if ("java/util/List->get(I)Ljava/lang/Object;".equals(signature)
                 || "java/util/ArrayList->get(I)Ljava/lang/Object;".equals(signature)) {
@@ -997,6 +1483,13 @@ public class TaobaoJni extends AbstractJni {
             if ("phone".equals(svc)) return vm.resolveClass("android/telephony/TelephonyManager").newObject(null);
             if ("activity".equals(svc)) return vm.resolveClass("android/app/ActivityManager").newObject(null);
             return vm.resolveClass("java/lang/Object").newObject(null);
+        }
+        if ("android/content/Context->getContentResolver()Landroid/content/ContentResolver;".equals(signature)
+                || "android/content/ContextWrapper->getContentResolver()Landroid/content/ContentResolver;".equals(signature)) {
+            return vm.resolveClass("android/content/ContentResolver").newObject(null);
+        }
+        if ("android/content/ContentResolver->query(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;".equals(signature)) {
+            return null;
         }
         if (signature.startsWith("android/view/WindowManager->getDefaultDisplay")) {
             return vm.resolveClass("android/view/Display").newObject(null);
@@ -1123,7 +1616,7 @@ public class TaobaoJni extends AbstractJni {
             case "android/os/Bundle->getBytes(Ljava/lang/String;)[B":
                 return new ByteArray(vm, new byte[0]);
             case "java/net/NetworkInterface->getHardwareAddress()[B":
-                return new ByteArray(vm, new byte[]{0, 0, 0, 0, 0, 0});
+                return new ByteArray(vm, macAddress());
             default:
                 return traceMissing(signature, super.callObjectMethodV(vm, dvmObject, signature, vaList));
         }
@@ -1215,6 +1708,9 @@ public class TaobaoJni extends AbstractJni {
             case "android/app/ApplicationInfo->processName:Ljava/lang/String;":
             case "android/content/pm/ApplicationInfo->processName:Ljava/lang/String;":
                 return new StringObject(vm, PROCESS_NAME);
+            case "android/app/ActivityThread->mActivities:Landroid/util/ArrayMap;":
+                return vm.resolveClass("android/util/ArrayMap")
+                        .newObject(new java.util.LinkedHashMap<String, Object>());
             case "android/content/pm/PackageInfo->signatures:[Landroid/content/pm/Signature;":
                 // 字段存在但值为 null：SDK 会自行通过 sourceDir 读 base.apk 验签
                 return null;

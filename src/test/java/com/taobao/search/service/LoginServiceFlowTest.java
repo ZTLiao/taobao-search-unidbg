@@ -144,6 +144,8 @@ class LoginServiceFlowTest {
         profile.umt = "profile-umt";
         profile.deviceBrand = "test-brand";
         profile.deviceModel = "test-model";
+        profile.sid = "stale-profile-sid";
+        profile.uid = "stale-profile-uid";
         profile.osVersion = "12";
         profile.locale = "en_GB";
         set(service, "profile", profile);
@@ -164,6 +166,11 @@ class LoginServiceFlowTest {
         assertEquals(profile.utdid, login.getString("utdid"));
         assertEquals(profile.deviceId, signer.lastContext.getDeviceId());
         assertEquals(profile.deviceId, fields.get("deviceId"));
+        assertEquals("", signer.lastContext.getSid());
+        assertEquals("", signer.lastContext.getUid());
+        assertEquals("", fields.get("sid"));
+        assertEquals("", fields.get("uid"));
+        assertFalse(signer.lastContext.getRequestId().isEmpty());
         assertEquals(profile.deviceId, login.getString("deviceId"));
         assertEquals(profile.ttid, signer.lastContext.getTtid());
         assertEquals(profile.ttid, fields.get("ttid"));
@@ -229,6 +236,7 @@ class LoginServiceFlowTest {
         RealDeviceProfile profile = new RealDeviceProfile();
         profile.utdid = "mtop-profile-utdid";
         profile.deviceId = "mtop-profile-device";
+        profile.umt = "mtop-profile-umt";
         profile.loginUtdid = "sdk-utdid";
         profile.loginDeviceId = "sdk-device";
         set(service, "profile", profile);
@@ -245,6 +253,28 @@ class LoginServiceFlowTest {
         JSONObject login = nested(JSON.parseObject(form(lastFor("smssend").body).get("data")), "loginInfo");
         assertEquals(profile.loginUtdid, login.getString("utdid"));
         assertEquals(profile.loginDeviceId, login.getString("deviceId"));
+        Request sms = lastFor("smssend");
+        assertEquals(profile.umt, form(sms.body).get("umt"));
+        assertEquals(profile.umt, sms.umt);
+    }
+
+    @Test
+    void unidbgDoesNotSendWhenNativeUmtDoesNotMatchSigningContext() throws Exception {
+        RealDeviceProfile profile = new RealDeviceProfile();
+        profile.utdid = "device-utdid";
+        profile.deviceId = "device-id";
+        profile.umt = "configured-umt";
+        set(service, "profile", profile);
+        set(service, "signBackend", "unidbg");
+        set(service, "loginTransport", "http");
+        FakeSigner signer = (FakeSigner) get(service, "signerRouter");
+        signer.signedUmt = "native-different-umt";
+
+        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+
+        assertFalse(result.success);
+        assertTrue(result.ret.startsWith("SIGN_ERROR::"));
+        assertTrue(requests.isEmpty(), "must fail before HTTP, not merely report a bad response");
     }
 
     @Test
@@ -252,6 +282,7 @@ class LoginServiceFlowTest {
         requireValidation = true;
         set(service, "signBackend", "unidbg");
         set(service, "loginTransport", "http");
+        set(service, "umt", "configured-umt");
         LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
         assertFalse(result.success);
         assertEquals(419, result.http);
@@ -579,6 +610,7 @@ class LoginServiceFlowTest {
         String signedTime;
         String gst;
         String wuaValue = "wua";
+        String signedUmt;
         boolean fallback;
         SignContext preparedContext;
         boolean preparedBeforeWua;
@@ -603,6 +635,8 @@ class LoginServiceFlowTest {
             map.put("x-sign", "sign-" + api);
             map.put("t", signedTime == null ? String.valueOf(t) : signedTime);
             if (gst != null) map.put("x-gst", gst);
+            map.put("x-umt", signedUmt == null ? ctx.getUmt() : signedUmt);
+            map.put("umt", ctx.getUmt());
             if (fallback) map.put("_fallback_from", "rpc");
             return map;
         }

@@ -165,6 +165,8 @@ public final class ClientLoginRequest {
         loginInfo.put("firstLogin", true);
         loginInfo.put("onceLogined", false);
         loginInfo.put("alipayInstalled", false);
+        // buildLoginFlowRequest: NetworkUtil.checkEnv() = SIM 就绪 + 非飞行 + 移动网络开启
+        loginInfo.put("mobileNetworkOn", true);
         loginInfo.put("pad", false);
         Map<String, Object> outerExt = new LinkedHashMap<String, Object>();
         outerExt.put("sdkTraceId", sdkTraceId);
@@ -351,6 +353,7 @@ public final class ClientLoginRequest {
         if (d.bxRetry && aFrom.startsWith("mtop:")) aFrom = "bx:" + aFrom.substring("mtop:".length());
         innerExt.put("aFrom", aFrom);
         innerExt.put("apiReferer", d.apiReferer == null || d.apiReferer.isEmpty() ? "mtop" : d.apiReferer);
+        innerExt.put("huaweiLogin", "false"); // LoginStatus.huaweiLogin
         innerExt.put("firstLogin", d.firstLogin == null || d.firstLogin.isEmpty() ? "true" : d.firstLogin);
         innerExt.put("sdkSessionTraceID",
                 d.sdkSessionTraceID == null || d.sdkSessionTraceID.isEmpty() ? sdkTraceId : d.sdkSessionTraceID);

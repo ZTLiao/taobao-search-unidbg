@@ -22,7 +22,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <java.version>1.8</java.version>
         <!-- 0.9.5 已从 jitpack 下架，统一用 0.9.8 -->
-        <unidbg.version>0.9.8</unidbg.version>
+        <unidbg.version>0.9.8-taobao1</unidbg.version>
         <fastjson.version>1.2.83</fastjson.version>
     </properties>
 

@@ -1,0 +1,13 @@
+{
+  "sample": "target/real-sgext-1.bin",
+  "provenance": "Existing repository sample documented in XSGEXT_MISSING_FIELDS_FIX.md; device/session pairing not verified",
+  "sourceVerified": false,
+  "byteLength": 342,
+  "headerCount": 19,
+  "records": [
+    {"type": "10", "id": "00", "length": 11, "sha256": "7fdf89f048b26274e033a0ad7b2a11b285310406457bc71bd931a55985123ec4"},
+    {"type": "11", "id": "08", "length": 15, "sha256": "b3ed2234e455c211e122d1013fac243ca0b09c758f0de097ec9f9c2aa4cf992f"},
+    {"type": "10", "id": "03", "length": 15, "sha256": "4b4200570067a3e4db59bcc7cf8cf5830955bf407e30198138f343969beba72d"},
+    {"type": "10", "id": "05", "length": 39, "sha256": "184abfddbdae97ad8d726f40ec7721f768b77a88f8a506d432533831ff5b3e90"}
+  ]
+}

@@ -34,7 +34,7 @@ public class TaobaoConstants {
     public static final String APP_KEY = "21646297";
     public static final String APP_KEY_ALT = "12574478";       // H5 页面场景候选
     public static final String APP_VERSION = "10.69.0";        // 与真机 profile 基线一致
-    public static final String SG_SDK_VERSION = "6.8.261102";  // libsgmainso.version.so 原文
+    public static final String SG_SDK_VERSION = "6.8.260901";  // 与 APK 内 libsgmainso/插件/version 文件同组
     public static final String TTID = "taobao@android_10.28.0";
     public static final String API_TYPE_JSON = "json";
 

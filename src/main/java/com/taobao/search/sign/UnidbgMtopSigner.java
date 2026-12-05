@@ -2,12 +2,12 @@ package com.taobao.search.sign;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.stereotype.Component;
 
-import java.util.HashMap;
+import com.taobao.search.login.LoginChainTrace;
+
 import java.util.Map;
 
 /**
@@ -25,23 +25,31 @@ public class UnidbgMtopSigner implements MtopSigner {
 
     private static final Logger log = LoggerFactory.getLogger(UnidbgMtopSigner.class);
 
-    /**
-     * 真机 umid 设备 token（与 HTTP 头 umt 同源）。
-     * unidbg 内 SG 读不到本地 token 时 x-umt 会返回全零 24 位——这是最明显的
-     * 「非真机」特征（服务端能直接从 x-umt 全零判定模拟环境）。此处用配置的
-     * 真机 umt 覆盖 x-umt，使签名结果头与 HTTP umt 头一致。
-     */
-    @Value("${mtop.umt:}")
-    private String deviceUmt;
-
     @Value("${mtop.app-version:10.69.10}")
     private String appVersion;
 
-    /** UMID 模拟器：pinned/derived/remote 三种来源，优先于静态配置值。 */
-    @Autowired(required = false)
-    private UmidTokenSimulator umidSimulator;
+    /** 实验性 native UMID 初始化；其线程会拉网，但当前可能破坏后续 20102 WUA，生产默认关闭。 */
+    @Value("${login.umid-native-init:false}")
+    private boolean nativeUmidInit;
 
     private volatile SecurityGuardEngine engine;
+    private volatile boolean nativeUmidAttempted;
+    private volatile String nativeUmt;
+    private volatile SignContext nativeContext;
+    private volatile boolean nativeTokenWasUtdidFallback;
+    private volatile String lastSgextDiagnostics;
+
+    /** Read-only snapshot: do not create an engine or run a signature from health checks. */
+    public Map<String, Object> sgextStatus() {
+        Map<String, Object> status = new java.util.LinkedHashMap<>();
+        SecurityGuardEngine current = engine;
+        status.put("engineCreated", current != null);
+        if (current != null) status.put("initialization", current.initializationStatus());
+        String snapshot = lastSgextDiagnostics;
+        status.put("lastOutput", snapshot == null ? null : com.alibaba.fastjson.JSON.parseObject(snapshot));
+        status.put("sourceVerified", false);
+        return status;
+    }
 
     private SecurityGuardEngine engine() {
         if (engine == null) {
@@ -68,11 +76,74 @@ public class UnidbgMtopSigner implements MtopSigner {
     }
 
     /** WUA 之前先写入同一设备身份；否则 20102 会抢先初始化出全零 x-umt。 */
-    public void prepare(SignContext ctx) {
+    public synchronized void prepare(SignContext ctx) {
         // 在 SO 构造/JNI_OnLoad 前配置，不能等 engine() 创建结束后才设置身份。
         com.taobao.search.jni.TaobaoJni.configureDevice(ctx.getUtdid(), "com.taobao.taobao",
                 System.getProperty("sg.app-version", appVersion), System.getProperty("sg.android-id", ""));
-        engine().configure(ctx);
+        SecurityGuardEngine e = engine();
+        e.configure(ctx);
+        nativeContext = ctx;
+        if (nativeUmidInit && !nativeUmidAttempted) {
+            nativeUmidAttempted = true;
+            String candidate = e.initUmidAndGetToken(0, "ynuf.aliapp.org");
+            nativeTokenWasUtdidFallback = candidate != null
+                    && candidate.trim().equals(ctx.getUtdid());
+            if (candidate != null && !candidate.trim().isEmpty() && !candidate.matches("0+")
+                    && !nativeTokenWasUtdidFallback) {
+                nativeUmt = candidate.trim();
+                log.info("本地 SG native UMID 初始化成功 tokenLen={}", nativeUmt.length());
+            } else {
+                log.warn("本地 SG UMID 初始化未产出独立有效 token{}；若 70102 x-umt 不匹配，本请求会在发网关前被拒绝",
+                        nativeTokenWasUtdidFallback ? "（22302 返回值等于 UTDID，判定为回退）" : "");
+            }
+        }
+        if (nativeUmt != null) ctx.withUmt(nativeUmt);
+        LoginChainTrace.step("native-prepare", LoginChainTrace.fieldsOf(
+                "utdidLen", LoginChainTrace.length(ctx.getUtdid()),
+                "deviceIdLen", LoginChainTrace.length(ctx.getDeviceId()),
+                "umtLen", LoginChainTrace.length(ctx.getUmt()),
+                "nativeUmidAttempted", nativeUmidAttempted,
+                "nativeTokenLength", nativeUmt == null ? 0 : nativeUmt.length(),
+                "tokenEqualsUtdid", nativeTokenWasUtdidFallback));
+    }
+
+    public Map<String, Object> nativeUmidStatus() {
+        Map<String, Object> status = new java.util.LinkedHashMap<String, Object>();
+        status.put("attempted", nativeUmidAttempted);
+        status.put("nativeTokenAvailable", nativeUmt != null);
+        status.put("nativeTokenLength", nativeUmt == null ? 0 : nativeUmt.length());
+        status.put("source", nativeUmt == null ? "none" : "securityguard-22302");
+        status.put("tokenEqualsConfiguredUtdid", nativeTokenWasUtdidFallback);
+        status.put("equalsConfiguredUtdid", nativeUmt != null && nativeContext != null
+                && nativeUmt.equals(nativeContext.getUtdid()));
+        if (nativeUmt != null && nativeContext != null) {
+            try {
+                Map<String, String> probe = engine().sign(
+                        "mtop.taobao.login.nativeUmidProbe", "1.0",
+                        "{\"probe\":true}", "r_local_probe", System.currentTimeMillis() / 1000,
+                        nativeContext);
+                String signedUmt = probe.get("x-umt");
+                status.put("local70102Ran", !probe.isEmpty());
+                status.put("local70102XUmtMatchesNativeToken", nativeUmt.equals(signedUmt));
+                status.put("local70102XSignLength", probe.get("x-sign") == null ? 0 : probe.get("x-sign").length());
+                status.put("local70102NoNetwork", true);
+            } catch (Throwable t) {
+                status.put("local70102Ran", false);
+                status.put("local70102Error", t.getClass().getSimpleName());
+                status.put("local70102NoNetwork", true);
+            }
+        } else {
+            status.put("local70102Ran", false);
+            status.put("local70102NoNetwork", true);
+        }
+        return status;
+    }
+
+    public String nativeUmt() { return nativeUmt; }
+
+    /** RPSDK.getDeviceInfo：服务端等价实现，返回完整 JSON 字符串。 */
+    public String rpDeviceInfo(String model, String brand, String osVersion) {
+        return engine().rpDeviceInfo(model, brand, osVersion);
     }
 
     /** 登录 SDK 的 WUA：与 x-sign 共用同一个 SG 引擎实例，保证设备态同源。 */
@@ -93,27 +164,30 @@ public class UnidbgMtopSigner implements MtopSigner {
                                     String data, String token, String cookie, SignContext ctx) {
         SignContext c = ctx == null
                 ? new SignContext("", "", "", "", "", "", "27", "", "") : ctx;
-        Map<String, String> headers = engine().sign(api, version, data, "r_" + t, t, c);
+        if (nativeUmt != null) c.withUmt(nativeUmt);
+        String requestId = c.getRequestId() == null || c.getRequestId().trim().isEmpty()
+                ? "r_" + t : c.getRequestId();
+        Map<String, String> headers = engine().sign(api, version, data, requestId, t, c);
         if (headers.isEmpty()) {
             throw new IllegalStateException("unidbg 70102 签名返回空，请查看探针日志");
         }
-        Map<String, String> result = new HashMap<String, String>(headers);
-        // 消除 x-umt 全零特征：SG 在无本地 token 时产出 0000...0000，
-        // 用真机 umt 覆盖，保证 x-umt 头 == umt 头（真机二者同源）。
-        String effectiveUmt = umidSimulator != null && umidSimulator.token() != null
-                ? umidSimulator.token() : deviceUmt;
-        if (effectiveUmt != null && !effectiveUmt.trim().isEmpty()) {
-            String xUmt = result.get("x-umt");
-            // 70102 无 UMID 本地态时会退化为 utdid 或全零；统一覆盖成配置/模拟器 umt，
-            // 保证 x-umt、form umt、riskControlInfo.umidToken 三处同源。
-            result.put("x-umt", effectiveUmt.trim());
-            log.debug("x-umt 已由 UMID 模拟器统一为 umt source={} len={} native={}",
-                    umidSimulator == null ? "config" : umidSimulator.status().get("source"),
-                    effectiveUmt.trim().length(), xUmt == null ? "null" : xUmt.length());
+        Map<String, String> result = new java.util.LinkedHashMap<String, String>(headers);
+        if (nativeUmt != null) {
+            result.put("umt", nativeUmt);
+            // 22302 已由 SVC 返回服务端派生/受控 token；70102 的原始输出仍可能是 UTDID。
+            result.put("x-umt", nativeUmt);
+        } else if (c.getUmt() != null && !c.getUmt().trim().isEmpty()) {
+            // Native 未产出独立 UMID（当前会退化为 UTDID）。使用画像固定 token 统一
+            // x-umt/form/header；标注来源，避免把它说成 native 验签通过。
+            result.put("x-umt", c.getUmt());
+            result.put("umt", c.getUmt());
+            result.put("_umt_source", "profile-fallback");
         }
-        // 关键：x-sign 是 native 用「未初始化的 UMID token」参与哈希算出来的，
-        // 事后只换 x-umt 头无法修复 x-sign（HOOK_GUIDE §28.4/28.5 实测）。
-        // 在这里显式标出健康结论，交给 SignerRouter 决定拒绝还是透传诊断。
+        if (!result.containsKey("_umt_source")) result.put("_umt_source", "native");
+        Map<String, Object> sgext = SgextDiagnostics.inspect(headers.get("x-sgext"));
+        result.put("_sgext_status", String.valueOf(sgext.get("status")));
+        result.put("_sgext_diagnostics", com.alibaba.fastjson.JSON.toJSONString(sgext));
+        lastSgextDiagnostics = result.get("_sgext_diagnostics");
         Map<String, Object> health = SignHealth.check(result);
         result.put("_sign_health", String.valueOf(health.get("reason")));
         if (!Boolean.TRUE.equals(health.get("healthy"))) {
@@ -125,6 +199,23 @@ public class UnidbgMtopSigner implements MtopSigner {
                 result.getOrDefault("x-sign", "").length(),
                 result.getOrDefault("x-sgext", "").length(),
                 result.getOrDefault("x-mini-wua", "").length());
+        // 诊断开关：把当次 70102 产出的 x-sgext 落盘，供 tools/decode_sgext.py 看字段表。
+        if (Boolean.getBoolean("sg.dump.sgext") && result.get("x-sgext") != null) {
+            try {
+                java.nio.file.Files.write(java.nio.file.Paths.get("target/unidbg-sgext-current.bin"),
+                        java.util.Base64.getDecoder().decode(result.get("x-sgext")));
+            } catch (Exception e) {
+                log.warn("x-sgext 落盘失败: {}", e.getMessage());
+            }
+        }
+        LoginChainTrace.step("native-70102", LoginChainTrace.fieldsOf(
+                "api", api, "requestId", requestId,
+                "xSignLen", LoginChainTrace.length(result.get("x-sign")),
+                "sgextLen", LoginChainTrace.length(result.get("x-sgext")),
+                "miniWuaLen", LoginChainTrace.length(result.get("x-mini-wua")),
+                "xUmtLen", LoginChainTrace.length(result.get("x-umt")),
+                "umtSource", String.valueOf(result.get("_umt_source")),
+                "health", String.valueOf(result.get("_sign_health"))));
         return result;
     }
 }

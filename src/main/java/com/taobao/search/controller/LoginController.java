@@ -2,6 +2,7 @@ package com.taobao.search.controller;
 
 import com.taobao.search.service.LoginService;
 import com.taobao.search.service.LoginSession;
+import com.taobao.search.login.LoginChainTrace;
 import com.taobao.search.login.LoginPhone;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -32,6 +33,18 @@ public class LoginController {
     @GetMapping("/diagnostics")
     public Map<String, Object> diagnostics() {
         return ok(loginService.diagnostics());
+    }
+
+    /** 最近若干次登录请求的逐层脱敏轨迹；不发短信、不访问网关。 */
+    @GetMapping("/trace")
+    public Map<String, Object> trace(@RequestParam(defaultValue = "10") int limit) {
+        return ok(LoginChainTrace.recent(limit));
+    }
+
+    /** SG UMID initialization may contact its native UMID service; never sends MTOP or SMS. */
+    @PostMapping("/native-umid-probe")
+    public Map<String, Object> nativeUmidProbe() {
+        return ok(loginService.probeNativeUmid());
     }
 
     /** 登录页前置探测；与 App 一样在发码前调用。 */
@@ -66,6 +79,28 @@ public class LoginController {
         LoginPhone phone;
         try { phone = LoginPhone.parse(str(body, "phone"), str(body, "phoneCode"), str(body, "countryCode")); }
         catch (IllegalArgumentException e) { return err(e.getMessage()); }
+        // The SMS side effect is gated server-side, not merely by browser JavaScript.
+        // Do not continue when prelogin rejects/needs validation.
+        LoginService.LoginResult pre = loginService.prelogin(phone.number, phone.phoneCode, phone.countryCode);
+        if (pre.success && "true".equalsIgnoreCase(pre.needLogout)) {
+            LoginService.LogoutResult logout = loginService.logout();
+            if (!logout.success) {
+                Map<String, Object> blocked = diagnostic(pre);
+                blocked.put("success", false);
+                blocked.put("ret", "PRELOGIN_LOGOUT_REQUIRED::远端退出未成功，短信发送已阻止");
+                blocked.put("hint", "服务端未发送短信；请完成官方退出登录后再检查。");
+                return ok(blocked);
+            }
+            pre = loginService.prelogin(phone.number, phone.phoneCode, phone.countryCode);
+        }
+        if (!pre.success) {
+            Map<String, Object> blocked = diagnostic(pre);
+            blocked.put("success", false);
+            blocked.put("prelogin", com.taobao.search.login.LoginDiagnostics.result(pre));
+            blocked.put("ret", "PRELOGIN_REJECTED::短信发送已阻止；请按官方验证流程处理");
+            blocked.put("hint", "前置检查未成功，服务端未发送短信。请查看预检结果，不要重复提交。");
+            return ok(blocked);
+        }
         LoginService.LoginResult r = loginService.sendCode(phone.number, phone.phoneCode, phone.countryCode);
         Map<String, Object> d = new LinkedHashMap<String, Object>();
         d.put("success", r.success);
@@ -77,6 +112,7 @@ public class LoginController {
         d.put("smsSid", r.smsSid);
         d.put("businessCode", r.businessCode);
         d.put("businessMessage", r.businessMessage);
+        d.put("prelogin", com.taobao.search.login.LoginDiagnostics.result(pre));
         d.put("diagnostics", com.taobao.search.login.LoginDiagnostics.result(r));
         // 诊断：把 ILEGEL_SIGN / 风控明确透传给网页，便于用户判断签名源是否有效
         d.put("hint", hint(r));
