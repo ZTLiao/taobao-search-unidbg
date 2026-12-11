@@ -87,7 +87,7 @@ python tools/verify_visual_search.py --api-url http://127.0.0.1:9095/api/image_s
 tools/maven/bin/mvn.cmd -q '-Dtest=VisualImageClientTest,ImageBusinessClientTest' test
 ```
 
-| 用例 | 观察结果 | 证据边界 |
+| 用例 | 观察结果 | 验证说明 |
 |---|---|---|
 | 项目 `iphone18.jpg`，检索未传文件名 | 前列均为苹果手机；首项快照标题“苹果iPhone 18 Pro 256GB 国行全新未激活”，余弦 0.831754 | 标题来自源数据，不能用它认定输入图片型号 |
 | 鞋、裙、杯子缩放、填边、JPEG 压缩 | 原商品均进入前五 | 验证变换后回查，不代表独立图片准确率 |

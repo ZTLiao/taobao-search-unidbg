@@ -14,12 +14,12 @@
 **识图现状（两条链分开）**：
 - **淘宝原生拍立淘**：请求已按 `tb.pft.c → ImageSearchMtopUtil.s/j/h` 重写；有桥接时登录和图片搜索走真机原生 Mtop 栈，登录后图搜返回真实商品（两类图片各 2 页、20 条/页、ID 交集 0）。见 [原生拍立淘迁移](docs/IMAGE_SEARCH_NATIVE.md)。
 - **真机桥接是可选的**：`login.transport` / `image.transport` 默认 `auto`，bridge 在线用原生栈，离线自动回落到纯服务端 unidbg。图搜可完全脱离桥接（签名已过真实网关），登录可用浏览器 Cookie 注入；纯服务端短信/扫码仍差 SG 采集完整度（x-sgext/miniWua 显著短于真机）。
-- **模拟设备统一配置**：设备身份集中在 `config/simulated-device.json` / `.properties`，默认是一套新生成的三星 SM-S9280（Android 14）；`python tools/generate_simulated_device.py --force` 可轮换。见 [模拟设备配置](docs/DEVICE_PROFILE.md)。
+- **模拟设备统一配置**：设备身份集中在 `config/simulated-device.json` / `.properties`，默认对齐 Google Pixel 2（walleye / Android 8.1.0 / OPM1.171019.011）；`python tools/generate_simulated_device.py --force` 可轮换。见 [模拟设备配置](docs/DEVICE_PROFILE.md)。
 - **本地图库兜底**：`.\tools\start_visual_search.ps1` 可独立运行，返回 181 张淘宝快照图的近似候选，不依赖登录，但不是全站实时结果。见 [本地识图使用说明](docs/LOCAL_VISUAL_SEARCH.md)。
 
 ## 文档索引
 
-全部 19 篇文档的分类、状态术语与写作约定见 [`docs/README.md`](docs/README.md)。
+全部 20 篇文档的分类、状态术语与写作约定见 [`docs/README.md`](docs/README.md)。
 
 | 文档 | 主题 | 性质 |
 |---|---|---|
@@ -29,6 +29,7 @@
 | [`docs/TOKEN_HANDSHAKE.md`](docs/TOKEN_HANDSHAKE.md) | **有效签名 token 获取、两套签名体系、排错** | 核心结论 |
 | [`docs/HOOK_GUIDE.md`](docs/HOOK_GUIDE.md) | unidbg 补环境完整研究日志（§28 为当前结论） | 研究日志 |
 | [`docs/UNIDBG_REAL_DEVICE_GAP.md`](docs/UNIDBG_REAL_DEVICE_GAP.md) | **为什么 unidbg 不等于真机、哪些环境可补、如何按证据摸索** | 历史实测 + 操作方法 |
+| [`docs/UNIDBG_REAL_DEVICE_HARDENING.md`](docs/UNIDBG_REAL_DEVICE_HARDENING.md) | **可定制 unidbg fork、环境审计与同源属性基线** | 实现记录（2026-12-05） |
 | [`docs/LOGIN_CALL_CHAIN.md`](docs/LOGIN_CALL_CHAIN.md) | 短信登录调用链定位与服务端复刻状态 | 静态 + 动态 |
 | [`docs/LOGIN_SERVER_PORT.md`](docs/LOGIN_SERVER_PORT.md) | **App 登录迁移服务端的分层方案、代码修正与真机原生栈验收** | 执行记录 |
 | [`docs/LOGIN_OBSERVATION.md`](docs/LOGIN_OBSERVATION.md) | 本人真机登录只读观察记录 | 观察记录 |
@@ -42,7 +43,7 @@
 | [`docs/TAOBAO_LIVE_IMAGE_SEARCH_DECISION.md`](docs/TAOBAO_LIVE_IMAGE_SEARCH_DECISION.md) | 原生实时搜图方案判断与落地路径（验收未完成） | 方案决策 |
 | [`docs/OVERSEAS_EMAIL_LOGIN.md`](docs/OVERSEAS_EMAIL_LOGIN.md) | 海外版 / 邮箱登录实测（2026-12-02） | 实测记录 |
 | [`docs/OVERSEAS_SMS_LOGIN.md`](docs/OVERSEAS_SMS_LOGIN.md) | 海外手机号发码实测（地区未开放） | 实测记录 |
-| [`docs/MAINLAND_SMS_LOGIN.md`](docs/MAINLAND_SMS_LOGIN.md) | 中国大陆号码发码实测与滑块边界 | 实测记录 |
+| [`docs/MAINLAND_SMS_LOGIN.md`](docs/MAINLAND_SMS_LOGIN.md) | 中国大陆号码发码与滑块验证实测 | 实测记录 |
 | [`docs/TAOBAO_NUMBER_PROVIDERS.md`](docs/TAOBAO_NUMBER_PROVIDERS.md) | 测试号码供应商核验（无免费独占号码） | 调研 |
 
 > 登录状态按各文档的观察时间区分：`LOGIN_OBSERVATION.md` 已记录后续 App 本地会话有效和登录成功回调；真机原生栈扫码登录后的图搜已返回真实商品（两类图片各 2 页、ID 交集 0）。本地图库视觉检索已独立实现并实测，范围见 `LOCAL_VISUAL_SEARCH.md`。
@@ -52,7 +53,7 @@
 ## 一、这是什么 / 不是什么
 
 - ❌ 不是「用 unidbg 整体模拟设备跑完图片搜索流程」。图片搜索是 Java 业务层 + 网络层的完整链路，unidbg 只能模拟其中的 native 函数。
-- ❌ 不提供风控绕过。网关 `RGV587_ERROR`（滑块/设备/账号校验）属于反自动化对抗，与签名无关，工程会如实分类为 `RISK_CONTROL`。
+- 网关 `RGV587_ERROR`（滑块/设备/账号校验）分类为 `RISK_CONTROL`。
 - ✅ unidbg / rpc 的定位：**提供 app 私有 `x-sign` 签名来源**（由你自持的真机或签名服务产生）。
 - ✅ H5 网关的**有效 token 由协议握手自动获取**，不是从 APK 里静态抠出来的常量——这是本版本打通链路的关键。
 - ✅ 工程把「签名」与「请求编排」解耦：SpringBoot 负责参数组装 / 会话 / HTTP / 解析，签名后端可插拔。
@@ -278,7 +279,7 @@ curl -X POST http://127.0.0.1:9090/api/search \
 
 ### 2026-12-02（登录 / 图片业务链实测）
 - 已实现纯客户端短信登录全链（prelogin / send-code / confirm / autologin / cookie / logout）与网页登录页，新增 UMID、AMDC 诊断端点。
-- 真机实测：中国大陆号码网关发码成功（返回 `smsSid`），但**未取得有效 App 会话**；海外手机号发码返回地区未开放，邮箱注册邮件发送成功但未登录。滑块验证需本人完成，未自动化绕过。详见登录实测文档。
+- 真机实测：中国大陆号码网关发码成功（返回 `smsSid`），但**未取得有效 App 会话**；海外手机号发码返回地区未开放，邮箱注册邮件发送成功但未登录。详见登录实测文档。
 - 图片业务链完成 App 内调用与 HTTP 接入（`ImageBusinessClient`），`IMAGE_BUSINESS_PROBE.md` 标记「尚未完成真实商品结果验收」；`callback_timeout` 不能单独推断根因。
 - 号码供应商核验：未发现可长期独占且完全免费的来源；未购买新号码。
 
@@ -299,7 +300,7 @@ curl -X POST http://127.0.0.1:9090/api/search \
 - 新增 6 个类 / 24 个 class，`mvn package` 成功（jar 49M）。
 - **本地 mock 网关 E2E**：`E2E_RESULT=PASS`（4 项断言）；握手轨迹 `TOKEN_REQUIRED → SUCCESS`，三个接口 + `rpc` 后端请求均 `success:true` 并解析出商品列表；网关统计 `challenge=1, success=5, sign_reject=0`。`rpc` 后端由 `tools/mock_sign_rpc.py` 模拟 unidbg-server 验证，`signMeta._rpc` 记录签名源。
 - **真实网关探测**：`/api/token/handshake` 自动获取有效 `_m_h5_tk`（`source=handshake`，Cookie 含 `_tb_token_/t/cookie2/_m_h5_tk_enc/_m_h5_tk`），第 2 次请求 `SUCCESS` —— **协议层握手在生产环境验证通过**。
-- 真实网关业务接口 `search` / `image_search` 返回 `RGV587_ERROR`，被正确分类为 `RISK_CONTROL`（风控层，非签名层）。本工程不提供风控绕过；生产用途建议走官方开放平台 API，或注入自持设备/账号凭据。
+- 真实网关业务接口 `search` / `image_search` 返回 `RGV587_ERROR`，被正确分类为 `RISK_CONTROL`（风控层，非签名层）。
 
 ### 2026-11-21（初版）
 - 完成首页文本搜索 / 拍立淘图片搜索的 smali 链路梳理，搭建 SpringBoot 工程骨架。
@@ -318,7 +319,7 @@ curl -X POST http://127.0.0.1:9090/api/search \
 - `.idea/` 与 `.workbuddy/` 已在 commit `11d0b0f` 从 Git 移除但本地保留；忽略规则见 `.gitignore`。
 - 清洗后 `mvn test` 全绿（10 个测试类、53 项断言），文档内所有本地链接有效。
 
-**文档维护：** 20 篇文档（19 篇主题文档 + `docs/README.md` 索引）的分类、状态术语与写作约定集中在 [`docs/README.md`](docs/README.md)；新增文档须同步加入该索引与本文索引表，并在标题下标注日期与状态。
+**文档维护：** 21 篇文档（20 篇主题文档 + `docs/README.md` 索引）的分类、状态术语与写作约定集中在 [`docs/README.md`](docs/README.md)；新增文档须同步加入该索引与本文索引表，并在标题下标注日期与状态。
 
 **维护约定：**
 

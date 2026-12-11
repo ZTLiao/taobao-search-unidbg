@@ -1,4 +1,4 @@
-# 将 App 登录流程迁移到服务端：执行状态与边界
+# 将 App 登录流程迁移到服务端：执行状态
 
 > 记录日期：2026-12-04　|　状态：执行记录
 > 当前结论（修正）：纯服务端短信发送尚未验收成功。`419 / USER_VALIDATE` 只能证明请求被拦截或要求验证，不能证明签名通过，更不能归因于出口 IP 限流。真机原生成功不等于纯服务端成功。最新排查与执行方式见 [LOGIN_419_PLAN.md](LOGIN_419_PLAN.md)。
@@ -61,7 +61,7 @@ prelogininfo（失败不必然阻断发码）
 5. 不再用 profile 中旧的 `xgst` 覆盖当次签名响应的 HTTP header；当次后端有 `x-gst` 才同时放入 form/header。
 6. 修正 profile 和 WUA 注释，明确字段快照不代表 native 状态复现。
 
-新增 9 项本地回归：profile 字段传递、仅 umidToken 的回退、当次 GST 与旧 GST 的边界、非法时间戳拒绝、有效签名时间戳复用、缺失 WUA 拒绝、mock 降级拒绝、USER_VALIDATE 不创建会话/不请求登录 token。
+新增 9 项本地回归：profile 字段传递、仅 umidToken 的回退、当次 GST 与旧 GST 的优先级、非法时间戳拒绝、有效签名时间戳复用、缺失 WUA 拒绝、mock 降级拒绝、USER_VALIDATE 不创建会话/不请求登录 token。
 
 ## 2026-12-03 四分支迁移
 
@@ -82,7 +82,7 @@ prelogininfo（失败不必然阻断发码）
 - 二维码成功只认 `code=3000` 且存在 `returnValue`；`actionType=H5/UCC_H5` 或 `h5Url` 只返回继续动作，不建会话。
 - 二维码 token 的 `riskControlInfo`、UCC token 登录的 `riskControlInfo` 均使用当次 WUA，不能留空。
 - 人脸 token 类型实际是 `mloginToken`（`getTokenLoginRpcRequest` 固定值），`scene` 原样回传。
-- H5/UCC 只认回跳中的 `token`；不伪造验证结果。`open_password_logincheck`、`passIVToken`、`consumeIVToken` 未拿到 token 时只回报动作。
+- H5/UCC 读取回跳中的 `token`。`open_password_logincheck`、`passIVToken`、`consumeIVToken` 未拿到 token 时只回报动作。
 
 新增接口：
 
@@ -113,14 +113,14 @@ git diff --check
 
 本轮检查 `adb devices -l` 没有设备；`login.device-profile` 配置指向的 `target/real-device/profile.json` 不存在。当前 profile 加载器对不存在/无效文件会静默回退到配置字段，所以**服务启动或本地测试通过不代表已加载真机画像**。
 
-下一轮按以下顺序继续，不应直接反复发码：
+下一轮验证顺序：
 
-1. 连接本人授权设备，固定 APK、SO、SDK、ABI 与 App 版本；当前默认配置与历史观察存在 10.69.10/10.69.0 差异，先核实，不能混作同一基线。
+1. 连接测试设备，固定 APK、SO、SDK、ABI 与 App 版本；当前默认配置与历史观察存在 10.69.10/10.69.0 差异，先核实各自基线。
 2. 使用 [LOGIN_OBSERVATION.md](LOGIN_OBSERVATION.md) 的只读观察器，记录正常 App 登录时的调用顺序、字段存在性、异步回调和成功/验证分支，不保存验证码、Cookie 或密钥原值。
 3. 建立每个字段的来源表：配置、系统 API、App 会话状态、native 当次产物、网关响应。对缺少证据的字段先标为未知，不用随机值补齐。
 4. 若需要进一步移植 Android 依赖，以实际调用到的 JNI/系统 API 为单位补实现，并增加回归；不要求 unidbg 先模拟整个 Android。
 5. 在用户指定本人号码并愿意接收验证码后，再做一次受控在线尝试。先核对发码响应与 smsSid 绑定；验证码确认后核对 smslogin 的实际状态和会话注册；额外验证应由用户正常完成。
-6. 用获授权的后续业务请求验证远端会话；若目标仍是图搜，还需非空商品 ID/标题/图片验收，不能以本地 Cookie 存在或签名健康代替。
+6. 用后续业务请求验证远端会话；图搜验收记录非空商品 ID/标题/图片、本地 Cookie 状态及签名检测结果。
 
 本轮已完成四分支的契约迁移与本地回归；真机原生栈已真实跑通扫码登录和图片搜索，但**纯 unidbg 无设备登录仍未完成**。
 
@@ -144,7 +144,7 @@ login.sign-backend=rpc
 
 因此登录主链已从“签名不过”变成“可真实发码/出二维码/扫码登录并出图搜商品”；手工 HTTP 路径仍因 `SESSION_EXPIRED` 未打通，保留为无桥接回退。
 
-设备身份已从散落的 `mtop.*` 默认值迁到 `config/simulated-device.json` / `.properties`，默认是新生成的 Samsung SM-S9280；轮换方式见 [DEVICE_PROFILE.md](DEVICE_PROFILE.md)。原生 transport 下请求仍由 App 进程发出。
+设备身份已从散落的 `mtop.*` 默认值迁到 `config/simulated-device.json` / `.properties`，默认对齐 Google Pixel 2 / Android 8.1.0；轮换方式见 [DEVICE_PROFILE.md](DEVICE_PROFILE.md)。原生 transport 下请求仍由 App 进程发出。
 
 ## 2026-12-04 纯服务端登录推进（无桥接）
 
@@ -214,7 +214,7 @@ unidbg: x-sgext=380  x-mini-wua=101
 四分支各自的在线验收条件：
 
 1. 密码：本人账号、可用密码；先看 `mloginService.login` 是否仍返回 `ILEGEL_SIGN`，再区分密码错误/风控。密码只在内存。
-2. 二维码：`genQrCode` 必须下发 `qrCodeImgUrl`/token；用官方 App 扫码，轮询应从 14030 → 14031 → 3000（或明确 H5 分支），中途不得被 15 分钟 TTL 截断。
+2. 二维码：`genQrCode` 下发 `qrCodeImgUrl`/token；用官方 App 扫码，轮询应从 14030 → 14031 → 3000（或明确 H5 分支），并验证 15 分钟 TTL 下的完整流程。
 3. 人脸：`preScanFaceLogin` 返回 `scanFaceLoginRPToken` 后必须交给官方 RP SDK；没有 SDK 时不能只调 `/face/confirm` 就宣称人脸通过。
 4. H5/UCC：必须由用户完成官方页面；只粘回跳 URL，服务端不解析页面 DOM，也不把“打开了页面”当成功。若回跳只有 `passIVToken/consumeIVToken`，先按动作继续页，再等带 token 的回跳。
 

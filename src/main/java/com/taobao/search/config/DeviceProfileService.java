@@ -35,9 +35,12 @@ public class DeviceProfileService {
         } else {
             log.info("模拟设备已加载：{} {} / Android {} / utdid={}",
                     profile.deviceBrand, profile.deviceModel, profile.osVersion, profile.utdid);
+            DeviceEnvironment.instance().configure(profile);
             if (profile.deviceBrand != null && profile.deviceModel != null) {
+                DeviceEnvironment env = DeviceEnvironment.instance();
                 com.taobao.search.jni.TaobaoJni.configureProfile(profile.deviceBrand,
-                        profile.deviceModel, profile.osVersion, null);
+                        profile.deviceModel, profile.osVersion,
+                        env.get("ro.build.fingerprint"), env.get("ro.product.device"));
             }
         }
     }
@@ -53,7 +56,7 @@ public class DeviceProfileService {
         if (p.appUa != null && !p.appUa.trim().isEmpty()) return p.appUa.trim();
         String brand = p.deviceBrand == null ? "unknown" : p.deviceBrand;
         String model = p.deviceModel == null ? "unknown" : p.deviceModel;
-        String os = p.osVersion == null ? "14" : p.osVersion;
+        String os = p.osVersion == null ? "8.1.0" : p.osVersion;
         return "MTOPSDK/3.1.1.7 (Android;" + os + ";" + brand + ";" + model + ") DeviceType(Phone)";
     }
 

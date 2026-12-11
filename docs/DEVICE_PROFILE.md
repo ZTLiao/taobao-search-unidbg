@@ -11,7 +11,7 @@ config/simulated-device.properties   Spring 启动时 import 的标量配置
 config/simulated-device.json         登录/搜索使用的完整设备画像
 ```
 
-当前默认设备是**新生成的三星 Galaxy S24 Ultra（SM-S9280 / Android 14）**，
+当前默认设备是**Google Pixel 2（walleye / Android 8.1.0 / OPM1.171019.011）**，
 不是仓库里旧的 TrebleDroid 真机抓包值，也不是 Xiaomi 22081212C 默认值。
 
 ## 使用

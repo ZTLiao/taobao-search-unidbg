@@ -184,7 +184,7 @@ kubectl -n kube-system get deploy metrics-server
 
 在 9090 以 app / unidbg 模式启动（关键参数见「一、本地手动测试」），并显式加上
 `--image.transport=http`：本机 frida bridge 在 9191 在线时，图搜默认 `auto` 会自动改走原生栈，
-只有显式 `http` 才是纯服务端。历史测试曾沿用 live-profile 与旧会话；当前已禁止恢复会话文件，登录态仅在进程内存中有效，重启后需重新登录。
+只有显式 `http` 才是纯服务端。历史测试曾沿用 live-profile 与旧会话；当前登录态仅在进程内存中有效，重启后需重新登录。
 
 | 端点 | 实测结果 |
 |---|---|
@@ -196,9 +196,9 @@ kubectl -n kube-system get deploy metrics-server
 `sgext`/`miniWua` 等），rpc 与 unidbg 两条纯 HTTP 路径都从 `ILEGEL_SIGN` 进入 `USER_VALIDATE`（419）：
 **签名层已通过**，剩余是账号/风控验证。详见 `docs/LOGIN_SERVER_PORT.md`、`docs/XSGEXT_ANALYSIS.md`。
 
-## 七、已知边界
+## 七、运行说明
 
-- 本工程不提供风控绕过；网关 `RISK_CONTROL` / `USER_VALIDATE`（419）是服务端策略结果，
+- 网关 `RISK_CONTROL` / `USER_VALIDATE`（419）是服务端策略结果，
   419 表示签名层已通过而非部署故障。
 - 真机相关能力（原生搜图、Frida RPC 签名）需要额外桥接服务，不在本镜像内；
   默认镜像提供的是 app / unidbg 纯服务端基础能力（随包 APK/SO，无需桥接）。

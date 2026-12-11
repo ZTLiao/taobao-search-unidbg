@@ -54,7 +54,7 @@ public class HealthController {
     public Map<String, Object> health() {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("status", "UP");
-        m.put("service", "taobao-search-unidbg");
+        m.put("service", "taobao-search-service");
         m.put("signBackend", backend);
         m.put("availableBackends", signerRouter.availableBackends());
         m.put("tokenHandshakeEnabled", handshakeEnabled);
@@ -62,7 +62,7 @@ public class HealthController {
         m.put("protocol", protocol);
         m.put("appKey", appKey);
         m.put("token", tokenManager.status());
-        m.put("unidbgEnabled", unidbgEnabled);
+        m.put("nativeBackendEnabled", unidbgEnabled);
         m.put("umidSimulator", umidSimulator.status());
         m.put("deviceProfile", deviceProfile.status());
         m.put("sgext", unidbgSigner == null

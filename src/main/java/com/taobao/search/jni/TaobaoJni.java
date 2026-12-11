@@ -36,15 +36,15 @@ public class TaobaoJni extends AbstractJni {
     private static volatile String deviceAndroidId = "";
     /** 网络接口 MAC：优先 -Dsg.mac，否则由当前 UTDID 确定性派生（模拟设备，非真机身份）。 */
     private static volatile byte[] deviceMac = new byte[]{0, 0, 0, 0, 0, 0};
-    private static volatile String buildManufacturer = "samsung";
-    private static volatile String buildBrand = "samsung";
-    private static volatile String buildModel = "SM-S9280";
-    private static volatile String buildDevice = "SM-S9280";
-    private static volatile String buildProduct = "SM-S9280";
-    private static volatile String buildOs = "14";
-    private static volatile int buildSdk = 34;
+    private static volatile String buildManufacturer = "Google";
+    private static volatile String buildBrand = "google";
+    private static volatile String buildModel = "Pixel 2";
+    private static volatile String buildDevice = "walleye";
+    private static volatile String buildProduct = "walleye";
+    private static volatile String buildOs = "8.1.0";
+    private static volatile int buildSdk = 27;
     private static volatile String buildFingerprint =
-            "samsung/SM-S9280/SM-S9280:14/UP1A.231005.007/S9280ZCS3BXK2:user/release-keys";
+            "google/walleye/walleye:8.1.0/OPM1.171019.011/4448085:user/release-keys";
     private static volatile com.github.unidbg.AndroidEmulator emulator;
     private static volatile DvmObject<?> sensorListener;
     private static final java.util.Map<String, DvmObject<?>> requestStListeners =
@@ -84,20 +84,42 @@ public class TaobaoJni extends AbstractJni {
 
     /** 设备画像同步：让 SG 采集到的 Build 与请求配置一致，避免旧 Xiaomi 常量混用。 */
     public static void configureProfile(String brand, String model, String osVersion, String fingerprint) {
+        configureProfile(brand, model, osVersion, fingerprint, null);
+    }
+
+    /**
+     * @param internalName 系统内部代号（Pixel 2 为 walleye）；为空时才回退到营销型号。
+     */
+    public static void configureProfile(String brand, String model, String osVersion,
+                                        String fingerprint, String internalName) {
         if (brand != null && !brand.isEmpty()) {
             buildManufacturer = brand;
             buildBrand = brand;
         }
         if (model != null && !model.isEmpty()) {
             buildModel = model;
-            buildDevice = model;
-            buildProduct = model;
+            String internal = internalName == null || internalName.isEmpty() ? model : internalName;
+            buildDevice = internal;
+            buildProduct = internal;
         }
         if (osVersion != null && !osVersion.isEmpty()) {
             buildOs = osVersion;
-            try { buildSdk = Integer.parseInt(osVersion) + 20; } catch (Exception ignore) { }
+            buildSdk = sdkOf(osVersion);
         }
         if (fingerprint != null && !fingerprint.isEmpty()) buildFingerprint = fingerprint;
+    }
+
+    /** Android 版本 → API level；"8.1.0" 不能按整数解析，按 AOSP 8.1=27 / 8.0=26 映射。 */
+    private static int sdkOf(String release) {
+        String r = release.trim();
+        if (r.equals("8.1") || r.startsWith("8.1.")) return 27;
+        if (r.equals("8") || r.startsWith("8.")) return 26;
+        if (r.equals("15") || r.startsWith("15.")) return 35;
+        if (r.equals("14") || r.startsWith("14.")) return 34;
+        if (r.equals("13") || r.startsWith("13.")) return 33;
+        if (r.equals("12") || r.startsWith("12.")) return 31;
+        if (r.equals("11") || r.startsWith("11.")) return 30;
+        return 27;
     }
 
     /** 由 SecurityGuardEngine 在每次 70102 前用当前 SignContext 同源设备态刷新。 */
@@ -175,7 +197,7 @@ public class TaobaoJni extends AbstractJni {
             case 11:   return buildBrand;
             case 12:   return buildModel;
             case 13:   return buildOs;
-            case 14:   return "1080x2400";
+            case 14:   return "1080x1920";
             case 15:   return "420";
             case 16:   return "1";
             case 17:   return "google";
@@ -613,22 +635,20 @@ public class TaobaoJni extends AbstractJni {
     public static final String DATA_DIR = "/data/user/0/com.taobao.taobao";
     public static final String CODE_PATH = "/data/app/~~9j0QgXp3hA0yWk1VcJ2ZPw==/com.taobao.taobao-VeK8mPqLr2XwYz0aB1cD6e==/base.apk";
 
-    // ===== Build 设备指纹（量产真机画像）=====
+    // ===== Build 设备指纹（Google Pixel 2 / Android 8.1.0）=====
     // SG 的 DeviceInfoCapturer 采集设备指纹时会读 android.os.Build.* 静态字段。
-    // 之前未补这些字段，JNI 回调落到 super 抛异常/返回空 -> 设备画像为空 ->
-    // bixi 判定为非真机环境（wh_ttid=pc）。用与 UA 一致的量产机画像补齐，
-    // 消除 sdk_gphone/unknown/empty 等模拟器特征。
-    public static final String BUILD_MANUFACTURER = "Xiaomi";
-    public static final String BUILD_BRAND = "Xiaomi";
-    public static final String BUILD_MODEL = "22081212C";
-    public static final String BUILD_DEVICE = "duchamp";
-    public static final String BUILD_PRODUCT = "duchamp_global";
-    public static final String BUILD_BOARD = "sm8250";
-    public static final String BUILD_HARDWARE = "qcom";
+    // 与 config/simulated-device.json、fork 的 AndroidEnvironment、DeviceEnvironment 同源。
+    public static final String BUILD_MANUFACTURER = "Google";
+    public static final String BUILD_BRAND = "google";
+    public static final String BUILD_MODEL = "Pixel 2";
+    public static final String BUILD_DEVICE = "walleye";
+    public static final String BUILD_PRODUCT = "walleye";
+    public static final String BUILD_BOARD = "walleye";
+    public static final String BUILD_HARDWARE = "walleye";
     public static final String BUILD_FINGERPRINT =
-            "Xiaomi/duchamp_global/duchamp:13/TKQ1.221114.001/V14.0.5.0.TKQCNXM:user/release-keys";
-    public static final String BUILD_ID = "TKQ1.221114.001";
-    public static final String BUILD_DISPLAY = "V14.0.5.0.TKQCNXM";
+            "google/walleye/walleye:8.1.0/OPM1.171019.011/4448085:user/release-keys";
+    public static final String BUILD_ID = "OPM1.171019.011";
+    public static final String BUILD_DISPLAY = "OPM1.171019.011";
 
     @Override
     public long callStaticLongMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {

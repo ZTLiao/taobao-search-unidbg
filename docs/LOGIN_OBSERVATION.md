@@ -28,7 +28,7 @@
 不保存截图、UI XML、完整手机号、短信码、
 密码、Cookie、token、smsSid 原值、请求体、签名或设备密钥。
 
-## 解释边界
+## 事件解释
 
 `ready` 才表示观察器完成安装。Activity 观察限于当前淘宝进程，不等于系统级完整 UI 录制。
 响应观察基于 `MtopResponse.setBytedata`；走其他网络实现、不同进程或方法的调用可能漏记。
@@ -40,7 +40,7 @@
 
 发码 `SUCCESS/3000` 不代表登录成功；`sessionValid=true` 仅为 App 本地状态检查，仍需
 后续真实业务请求确认远端会话是否有效。后续可将脱敏时序和字段路径用于服务端状态机、
-错误处理以及 unidbg 的 JNI/环境依赖分析；本记录本身不提供可重放登录凭据或签名算法。
+错误处理以及 unidbg 的 JNI/环境依赖分析。
 
 本轮 Python `py_compile` 与 JavaScript `node --check` 已通过。真机启动参数为
 `--device 192.168.13.1:38825 --seconds 1200`；无线 ADB 端口后续可能变化。

@@ -138,7 +138,9 @@ public class SecurityGuardEngine {
                     return FileResult.success(new SimpleFileIO(oflags, f, path));
                 }
                 if (path.equals("/system/build.prop")) {
-                    File bp = new File("target/fake-build.prop");
+                    // 优先用设备画像同源生成的属性；缺失时回退历史静态文件。
+                    File bp = com.taobao.search.config.DeviceEnvironment.instance().buildPropFile();
+                    if (bp == null || !bp.isFile()) bp = new File("target/fake-build.prop");
                     if (bp.isFile()) {
                         return FileResult.success(new SimpleFileIO(oflags, bp, path));
                     }

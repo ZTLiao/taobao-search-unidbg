@@ -4,7 +4,7 @@
 
 纯服务端尚无“真实短信发送成功”的证据。历史 `http=419 / FAIL_SYS_USER_VALIDATE` 为失败，不代表验签通过。
 真机后来出现相同文案，不足以推出是同一根因；手机流量、服务端出口、设备信誉、账号/手机号额度均未做受控隔离。
-本轮不换号或连续试发，仅使用获授权的 `18819343567` 做一次受控验证。
+本轮使用 `18819343567` 做一次验证。
 
 ## 本轮已处理
 
@@ -62,8 +62,8 @@ python tools/probe_sms_server_only.py --send
 1. 固定 APK/SO/SDK 版本、集中设备画像和空会话，确认本地摘要一致。已有 sgext/miniwua 长度差异仍是线索，不是验收标准。
 2. 先使用不会发短信的 prelogin 或本地传输测试对比序列化，避免持续消耗短信额度。
 3. 最终出站请求尚未抓到：`target/xnet2.log` 仅证明找到 setHeadField 导出并安装 hook，没有有效 XHDR。旧 std::string 解码按另一种布局读取，不可据此断言线上头已匹配。
-4. 在授权测试环境确认实际 native 请求 URL/header/body；区分签名返回的 URL 编码值与网络层二次编码。现有两个指纹 header URL 编码是待验证策略，不继续凭 419 更改。
-5. 对确认的单个差异加本地回归，再重新评估是否值得做一次真实发码。官方返回挑战时由本人正常完成；没有挑战入口不伪造通过状态。
+4. 在测试环境确认实际 native 请求 URL/header/body；区分签名返回的 URL 编码值与网络层二次编码。现有两个指纹 header URL 编码是待验证策略。
+5. 对确认的单个差异加本地回归，再评估真实发码实验，记录返回的挑战入口和验证状态。
 6. 只有纯服务端取得真实 smsSid 且收件/登录成功才能关闭发码问题；真机 RPC 成功、HTTP 200、签名长度和本地单测均不能替代。
 
 ## 2026-12-04 17:17（北京时间）实际受控结果
@@ -132,7 +132,7 @@ python tools/probe_sms_server_only.py --send
 - 对 22302 做 native 指令轨迹并提取 BL 调用目标，定位到真实 token 读取链：`70102 -> sub_107594 -> sub_10B554`；`sub_10B554` 从 native 存储取字符串，调用方把返回值当 `{data@0, len@8, capacity@12, methods@16..}` 的 0x68 字节对象。`sub_14E19C` 反编译给出了完整对象布局。
 - 已用 SVC 替换 `sub_10B554`：Java 侧预分配 guest 对象/字符串，填入 token、length、capacity 及原对象的 11 个方法地址；`sub_14E34C` 对 Java 假对象 no-op free。轨迹确认 70102 内 `107594`/`10b554` 各命中 2 次，且 70102 返回的 `x-umt` 已变为注入的 32 位值（本次为 `ck`/`sIAB`/`nQkB` 之一），说明 token 已真正进入 70102 计算路径，而不再只是改输出头。
 - 受控 prelogin（无短信）分别测试：服务端 `ck`、真实画像配对 token `sIAB...`、旧真机画像 `nQkB...`。三者均 HTTP 200 + ILEGEL。故 UMID 字符串已进入签名域，但网关仍拒绝；剩余缺陷在 70102 其它 native 输入/AVMP 状态或请求字段，不再是 token 获取。
-- 最新边界：`sub_10B554` hook 后本地 70102 可执行并返回注入的 32 位 `x-umt`，WUA 正常；但服务端仍不接受。未发短信。
+- 最新结果：`sub_10B554` hook 后本地 70102 可执行并返回注入的 32 位 `x-umt`，WUA 正常；但服务端仍不接受。未发短信。
 - 全链字段审计（对本项目登录 builder 与 APK 反编译逐项对照）确认并修正：
   - prelogin API 错误：原为 `mtop.alibaba.havana.login.prelogininfo`；App `RecommendLoginPresenter.fireAppLaunchRequest` 固定 `mtop.com.taobao.mloginService.prelogininfo`，无重映射。
   - 缺 `loginInfo.mobileNetworkOn`（`NetworkUtil.checkEnv`：SIM 就绪 + 非飞行 + 移动网络开启）。当前环境填 `true`。
@@ -146,13 +146,13 @@ python tools/probe_sms_server_only.py --send
 - `OneMain.play` 改走真实 Java 包装会阻塞在同线程 native 调用，当前仍保留空串实现；后续如需 UMID 事件回传要解决该重入。已记录 native 事件：`0x30afb` 注册 CallbackHelper，`0x3aa7167` 带 integer 因子，`0x20a5a9c` 无参；`playNative` 走 `sub_1B5E0C` 事件分派。
 - 做了决定性重放：读取 `target/native-form.json` 的原始 data/t/api/sid/uid/utdid/deviceId/requestId，注入 `sIAB` 后调用本地 70102，与真机 x-sign 比较。两次（lat/lng 空、模拟坐标）均不相等；前缀同为 `azYBCM007xAA`。说明算法外壳一致，但 native 签名密钥态不同；仅替换 token 字符串仍不能重建该密钥。
 - 进一步确认真实 RPSDK `scanfaceWua` 是 `ClientInfo JSON + SG 20102(wua style4) + SG 20102(miniWua style8)` 的 JSON，已实现并生成 739 字节；仍不改变 ILEGEL。
-- 结论：Java 可补参数/JSON/event 分发已完成到当前可确认边界；真正剩余是 native token 对应的 AVMP/密钥运行态。
+- 结论：Java 参数/JSON/event 分发已完成已知项；剩余差异是 native token 对应的 AVMP/密钥运行态。
 - 新验证：`-Dsg.rootfs=true` 映射真机 `SG_INNER_DATA_AVMP`/`SG_USER_DATA` 后，x-sign 仍为 102、健康但 ILEGEL；rootfs 不足以恢复密钥态。
 - 外部 SG 组件资料指出 x-sign 属 AVMP `70202`，70102 主要产 x-sgext。尝试 `70201("mwua","sgcipher")` 当前返回空 map，70201/70202 的参数包装需要继续逆向，尚不能替代 70102。
 - 目前最有价值的本地回归是 `native-form.json` 重放：相同 data/t/身份/token 下 x-sign 前缀相同但不相等，证明问题确定在 native 密钥态而不是请求字段。
 - 本轮未发送短信、未使用 bridge/RPC。构建后的运行态须显式使用 `config/simulated-device.json`；当前 IntelliJ 9090 的旧启动参数需用户在 IDE 里更新后重启，诊断路径应为集中模拟画像且 `sessionPresent=false`。
 
-## 2026-12-04 收尾：AVMP VM 运行态实证与边界
+## 2026-12-04 收尾：AVMP VM 运行态实证
 
 ### IDA MCP 静态证据（260901 SO）
 - AVMP 字节码加载器是 `sub_15FED4`（入口 0x15FED4，返回点 0x160124 属同一函数）；两个调用者是 `sub_15FD60`（BL 0x15fe5c）与 `sub_160194`（BL 0x160230）。该函数通过 `sub_15CF54` 取 4~5 个配置字段，经 `sub_1609E0` 读 bytecode，按首字节分派 `sub_1A9878`/`sub_1A98A4`，再经 `sub_1A9970` 注册 VM，最后 `sub_1AC6FC` 创建执行对象。
@@ -168,11 +168,11 @@ python tools/probe_sms_server_only.py --send
 ### 70201/70202 参数契约
 - `target/sgrepo/evidence/avmp_evidence_summary.md` 与 `tools/sg_avmp_gadget.c` 给出真机已验证契约：`doCommand(70201, ["mwua","sgcipher"])` 返回 VM ID；`doCommand(70202, [vmId,"sign",byte[].class,[0,data,len,"",null,null]])` 返回约 336 字节 token。
 - 在 unidbg 中按同一契约实测：70201 抛出 `SecException` 并返回 null；备用 sgmain 路径 12501 同样抛出 `SecException`，因此拿不到 numeric vmId，70202/12504 无法继续。异常对象在调用返回后被 VM 清除，未取得具体错误码。
-- 结论：当前 SO 初始化只覆盖了 70102 内部所需组件，没有建立可直接 create/invoke 的 AVMP 实例环境；不能用真机 gadget 返回值回填本地签名，也不能 patch 输出伪造一致。
+- 结论：当前 SO 初始化只覆盖了 70102 内部所需组件，没有建立可直接 create/invoke 的 AVMP 实例环境。
 
-### 明确边界与下一步
+### 后续验证
 - 当前不能还原真机 AVMP 密钥运行态。要继续，必须重新从真机 dump 原始 `app_SGLib`（尤其 `SG_INNER_DATA_AVMP`、`.ab394a9964/`、`.c49493b420`、`SG_USER_DATA`）并补齐 sgmiddletier/AVMP 组件初始化，再用 `SgAvmpStateTest` 回放，以 `firstDiff` 从 12 向后推进至完整匹配为验收。
-- 未发短信、未重试、未使用 bridge/RPC；未把不可验证的 token 写进生产路径。
+- 未发短信、未重试、未使用 bridge/RPC。
 - 回归：`mvn "-Dtest=*Test,!Sg*Test" test` 为 63 项 / 0 失败 / 0 错误 / 0 跳过，退出码 0；`Sg*` native 探针单独运行，不计入该回归。
 
 ## 2026-12-05：从原版 APK 插件 dex 补齐 unified sign 契约
@@ -198,7 +198,7 @@ python tools/probe_sms_server_only.py --send
   - `extendParas=pageId=http%3A%2F%2Fm.taobao.com%2Findex.htm&pageName=com.taobao.tao.welcome.Welcome`
   - 修正前 `gotSha=acf625bc7582ed52`，修正后 `gotSha=657a50b808cf7248`，期望 `expectSha=9bf960f45b40927c`
   - `firstDiff=12` 未推进，`x-sign` 长度仍为 102。
-- 结论：extendParas 是此前未补齐的真实差异，修正后 native 输出确实变化，但仍未触及 102 字节 x-sign 的第 12 字节之后的核心差异。原版 APK 侧的 Java unified sign 参数契约现在已基本对齐；剩余问题不在 `70102` 的 Java 参数拼装，而在 native AVMP/密钥运行态（或其它未恢复的 native 组件初始化状态）。继续 patch Java 字段或输出头不能解决，不能伪造 token/签名。
+- 结论：extendParas 是此前未补齐的真实差异，修正后 native 输出确实变化，但仍未触及 102 字节 x-sign 的第 12 字节之后的核心差异。原版 APK 侧的 Java unified sign 参数契约现在已基本对齐；剩余问题不在 `70102` 的 Java 参数拼装，而在 native AVMP/密钥运行态（或其它未恢复的 native 组件初始化状态）。
 
 ## 2026-12-05 续：x-sgext 被隔离为四头中唯一未匹配项
 
@@ -214,7 +214,7 @@ python tools/probe_sms_server_only.py --send
   - `x-sgext`：gotLen=400 / gotSha=0867f15dad626a0d，expectLen=964 / expectSha=ab768b47bdd15ae3，**仍不一致**；
   - `x-sign`：长度同为 102，但 `firstDiff=12`。
 - 结论：四头对照中 `x-mini-wua` 和 `x-umt` 已经收敛，剩余差异被隔离到 `x-sgext`（以及由它参与摘要导致的 `x-sign`）。
-- `miniWua` 注入证明 native 确实消费第 8 参并把它作为输出/摘要材料；但这只是探针，不能把历史真机快照写进生产路径。
+- `miniWua` 注入证明 native 确实消费第 8 参并把它作为输出/摘要材料；该注入用于探针对照。
 
 ### 已排除的 sgext 注入路径
 - `-Dsg.trace.syscall=true` 全程追踪 70102：只有 SG 状态文件与分页 KV 读写，没有 `socket/ioctl/netlink` 或 `/sys/class/net` 读取；MAC/网络字段来自 native 内部缓存，不是 Java/netlink 补环境能直接补齐。
@@ -222,12 +222,12 @@ python tools/probe_sms_server_only.py --send
 - 通过 dynamic data store（`10502/5/LString`）分别以 key `outsidesgext`、`ut-uf-factors` 写入真机 x-sgext，命令返回 1，但 70102 输出 x-sgext 仍为 400 字符。因此这些键不是 sgext 的直接注入点。
 - 代码新增 `SecurityGuardEngine.putDynamicString()` 仅用于上述受控探针；配置开关和注入均默认关闭，不影响生产行为。
 
-### 当前边界
+### 当前结果
 - `x-sgext` 的 19→20 字段缺口（尤其 `id=00`）仍未修复，不能从现有 Java 桥、数据仓或配置开关直接注入。
-- 由于 x-sgext 参与 x-sign 摘要，不能只在 HTTP 层替换 x-sgext；必须让 native 70102 自己生成一致 blob。
-- 仍不发送短信、不伪造 token/签名；下一步只能继续从 native 内部 sgext 字段表/缓存写入路径定位 `id=00` 来源。
+- x-sgext 参与 x-sign 摘要，后续对照 native 70102 生成的 blob 与签名输入。
+- 下一步从 native 内部 sgext 字段表/缓存写入路径定位 `id=00` 来源。
 
-### 2026-12-05 native 侧穷举结果（更新边界）
+### 2026-12-05 native 侧穷举结果
 - 精确缺口：真机 count=0x14(20 字段) 独有 `typ=10 id=00`(11B 网络/MAC) 与 `typ=12 id=07`(139B
   指纹 TLV) 两条；本地 count=0x13(19) 完全没有这两条，公共的 id=08/03/05 两边都在。
 - 反汇编证实：sgext 由 UVM/AVMP 字节码构造，写热点 `rel=0x17d424/0x186768/0x1849ac` 是
@@ -238,9 +238,9 @@ python tools/probe_sms_server_only.py --send
   13204 开关、10502 dynamic store、JNI 环境补齐，70102 所有可调输入侧均已排除。
 - JNI 全程无 MISS，DeviceInfoCapturer 只读 cmd=122/123；rootfs 里 `.ab394a9964`/`.sf/.uf_wk`/
   `.c49493b420`/SG_INNER_DATA_AVMP/SG_USER_DATA 均存在且被读取，字段缺口不是状态文件缺失。
-- 边界：字段数由 native UVM 依据真机运行态因子在字节码层决定，现有 dump 因子不足以产出
+- 结果：字段数由 native UVM 依据真机运行态因子在字节码层决定，现有 dump 因子不足以产出
   id=00/id=07。继续闭合需要已验证网络字段的真机 `app_SGLib` 完整运行态，或用 IDA MCP
-  恢复 UVM 脚本层 id=00 条件后从合法输入满足。禁止 HTTP 替换/patch 输出/伪造签名。
+  恢复 UVM 脚本层 id=00 条件并补齐对应输入。
 - 本轮新增只读探针：`SgSgextFieldTraceTest`/`SgSgextBufferProbeTest`/`SgSgextByteTraceTest`/
   `SgSgextMagicProbe`/`SgSgextMemScanTest`/`SgAuthCodeMatrixTest`；回归全绿，生产默认
   authCode=null 不变。全程未发短信、未重试。

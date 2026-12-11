@@ -98,15 +98,27 @@
             <artifactId>unicorn</artifactId>
             <version>1.0.12</version>
         </dependency>
+        <!-- unidbg-api / unidbg-android 不再依赖 jar，改为直接编译 vendor/unidbg 源码（见 build-helper）。
+             以下补齐 fork 源码编译所需的传递依赖；native backend 仍用 jar -->
         <dependency>
-            <groupId>com.github.zhkl0228</groupId>
-            <artifactId>unidbg-api</artifactId>
-            <version>${unidbg.version}</version>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-collections4</artifactId>
+            <version>4.4</version>
+        </dependency>
+        <dependency>
+            <groupId>commons-logging</groupId>
+            <artifactId>commons-logging</artifactId>
+            <version>1.2</version>
         </dependency>
         <dependency>
             <groupId>com.github.zhkl0228</groupId>
-            <artifactId>unidbg-android</artifactId>
-            <version>${unidbg.version}</version>
+            <artifactId>demumble</artifactId>
+            <version>1.0.4</version>
+        </dependency>
+        <dependency>
+            <groupId>net.dongliu</groupId>
+            <artifactId>apk-parser</artifactId>
+            <version>2.6.10</version>
         </dependency>
         <dependency>
             <groupId>com.github.zhkl0228</groupId>
@@ -159,6 +171,40 @@
                     <source>1.8</source>
                     <target>1.8</target>
                 </configuration>
+            </plugin>
+            <!-- 直接编译 fork 的 unidbg 源码与原生资源，避免 jar 与源码双份类 -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+                <version>3.2.0</version>
+                <executions>
+                    <execution>
+                        <id>add-unidbg-source</id>
+                        <phase>generate-sources</phase>
+                        <goals><goal>add-source</goal></goals>
+                        <configuration>
+                            <sources>
+                                <source>${project.basedir}/vendor/unidbg/unidbg-api/src/main/java</source>
+                                <source>${project.basedir}/vendor/unidbg/unidbg-android/src/main/java</source>
+                            </sources>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>add-unidbg-resource</id>
+                        <phase>generate-resources</phase>
+                        <goals><goal>add-resource</goal></goals>
+                        <configuration>
+                            <resources>
+                                <resource>
+                                    <directory>${project.basedir}/vendor/unidbg/unidbg-api/src/main/resources</directory>
+                                </resource>
+                                <resource>
+                                    <directory>${project.basedir}/vendor/unidbg/unidbg-android/src/main/resources</directory>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

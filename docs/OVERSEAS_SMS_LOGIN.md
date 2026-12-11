@@ -81,7 +81,7 @@ python tools/observe_sms_login.py --device 192.168.13.1:43252 --seconds 180
 
 探针默认只观察正常 UI 操作；可显式指定 `--tap-register --expected-phone <本地号码>`，先核验 UI 输入再点击现有注册按钮一次。独占本地端口 19197，与邮箱探针互斥；事件实时写入新建的时间戳目录，退出时 detach。不能与其他登录 hook 同时运行。
 
-## 验证及剩余边界
+## 验证结果与待验证项
 
 `LoginFlowTest` 覆盖海外字段、挑战绑定、网关/业务成功区分和 Cookie 删除，`ImageBusinessClientTest` 覆盖既有搜图桥接响应。根据实测修正数字区号后再次运行，合计 9 项通过，Maven 编译成功。观察脚本通过 Python/JS 语法检查，登录页内联脚本通过 Node 语法检查。
 

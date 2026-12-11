@@ -141,16 +141,16 @@ public class LoginService {
     @Value("${login.sdk-version:android_5.3.15}")
     private String sdkVersion;
 
-    @Value("${login.device-model:SM-S9280}")
+    @Value("${login.device-model:Pixel 2}")
     private String deviceModel;
 
-    @Value("${login.device-brand:samsung}")
+    @Value("${login.device-brand:google}")
     private String deviceBrand;
 
     @Value("${login.login-device-brand:}")
     private String loginDeviceBrand;
 
-    @Value("${login.screen-size:1080x2400}")
+    @Value("${login.screen-size:1080x1920}")
     private String screenSize;
 
     @Value("${login.site:0}")
@@ -262,7 +262,7 @@ public class LoginService {
         if (p != null && notEmpty(p.appUa)) return p.appUa;
         String brand = p != null && notEmpty(p.deviceBrand) ? p.deviceBrand : deviceBrand;
         String model = p != null && notEmpty(p.deviceModel) ? p.deviceModel : deviceModel;
-        String os = p != null && notEmpty(p.osVersion) ? p.osVersion : "14";
+        String os = p != null && notEmpty(p.osVersion) ? p.osVersion : "8.1.0";
         return "MTOPSDK/3.1.1.7 (Android;" + os + ";" + brand + ";" + model + ") DeviceType(Phone)";
     }
 
@@ -319,7 +319,7 @@ public class LoginService {
             d.umidToken = human.sessionUmt();
             d.ttid = human.effectiveTtid(ttid);
             d.appVersion = p != null && notEmpty(p.appVersion) ? p.appVersion : TaobaoConstants.APP_VERSION;
-            d.osVersion = p != null && notEmpty(p.osVersion) ? p.osVersion : "14";
+            d.osVersion = p != null && notEmpty(p.osVersion) ? p.osVersion : "8.1.0";
         }
         // 可选的登录 SDK 独立身份；默认与集中设备画像同源，不混入另一设备的 ID。
         if (p != null) {
@@ -415,7 +415,7 @@ public class LoginService {
     private ClientLoginRequest.Wua rpWua(long now, ClientLoginRequest.Device dev) {
         String json = dev == null ? null : signerRouter.rpDeviceInfo(
                 signBackend, dev.deviceModel, dev.deviceBrand,
-                dev.osVersion == null || dev.osVersion.isEmpty() ? "14" : dev.osVersion);
+                dev.osVersion == null || dev.osVersion.isEmpty() ? "8.1.0" : dev.osVersion);
         return notEmpty(json) ? new ClientLoginRequest.Wua(json, String.valueOf(now)) : wua(now);
     }
 

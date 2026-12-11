@@ -21,12 +21,11 @@ OUT_DIR = os.path.join(ROOT, "config")
 PROPS = os.path.join(OUT_DIR, "simulated-device.properties")
 PROFILE = os.path.join(OUT_DIR, "simulated-device.json")
 
-# 新设备：Samsung Galaxy S24 Ultra（国行 SM-S9280），与仓库里旧的
-# TrebleDroid/真机抓包值和 Xiaomi 22081212C 默认值都不同。
-MODEL = "SM-S9280"
-BRAND = "samsung"
-OS_VERSION = "14"
-SCREEN = "1440x3120"
+# 设备：Google Pixel 2（walleye，Android 8.1.0 / OPM1.171019.011），与 fork 的 Build 字段同源。
+MODEL = "Pixel 2"
+BRAND = "google"
+OS_VERSION = "8.1.0"
+SCREEN = "1080x1920"
 APP_VERSION = "10.69.10"
 TTID = "231200@taobao_android_10.69.10"
 SDK_VERSION = "android_7.10.2"

@@ -45,12 +45,12 @@ public final class ClientLoginRequest {
         public String deviceId;
         public String appVersion = "10.69.10";
         public String sdkVersion = "android_5.3.15";
-        public String deviceModel = "22081212C";
-        public String deviceBrand = "Xiaomi";
+        public String deviceModel = "Pixel 2";
+        public String deviceBrand = "google";
         /** 登录信息的 Build.BRAND；真机 riskControlInfo.deviceBrand 可与之不同。 */
         public String loginDeviceBrand = "";
-        public String screenSize = "1080x2400";
-        public String osVersion = "13";
+        public String screenSize = "1080x1920";
+        public String osVersion = "8.1.0";
         public String locale = "zh_CN";
         public String umidToken = "";
         public String apdId = "";
@@ -414,7 +414,7 @@ public final class ClientLoginRequest {
         m.put("deviceName", d.deviceModel);
         m.put("foreignLocation", d.foreignLocation);
         m.put("osName", "android");
-        m.put("osVersion", d.osVersion == null || d.osVersion.isEmpty() ? "13" : d.osVersion);
+        m.put("osVersion", d.osVersion == null || d.osVersion.isEmpty() ? "8.1.0" : d.osVersion);
         m.put("screenSize", d.screenSize);
         m.put("t", wua == null ? "" : wua.t);
         m.put("umidToken", d.umidToken);

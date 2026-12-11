@@ -51,12 +51,12 @@
 - 现场证实大陆参数为 `CN/86`，与 `LoginPhone` 的大陆默认值一致。
 - 发现成功发码响应把挑战放在 `data.returnValue.extMap.smsSid`。原解析只读取 `data.smsSid` 和 `data.returnValue.smsSid`，会把这次真实成功发码判为失败，且无法绑定后续确认。
 - `LoginService.parseResponse` 已补充读取上述明确的 `smsSid` 路径，仍要求网关 `SUCCESS` 和业务码 `3000`，不猜测其他 ID。
-- 新增脱敏响应回归，覆盖嵌套挑战解析、同号绑定及发码成功仍未登录的边界。
-- `observe_sms_login.py` 支持 `--expected-phone-code 86`，仅忽略号码的显示空白；点击前核对协议勾选和按钮可用性，按当前 UI 按钮边界计算点击位置。
+- 新增脱敏响应回归，覆盖嵌套挑战解析、同号绑定及发码成功仍未登录的场景。
+- `observe_sms_login.py` 支持 `--expected-phone-code 86`，仅忽略号码的显示空白；点击前核对协议勾选和按钮可用性，按当前 UI 按钮位置与尺寸计算点击位置。
 
 验证：`mvn.cmd '-Dtest=LoginFlowTest,ImageBusinessClientTest' test`，`LoginFlowTest` 6 项、`ImageBusinessClientTest` 4 项全部通过，`BUILD SUCCESS`。Python 观察脚本通过 `py_compile`。
 
-其余挑战关联和会话边界见 [海外短信复核记录](OVERSEAS_SMS_LOGIN.md)。服务端 Cookie 与 App 会话分别保存；后续仍需取得有效 App 会话，再以同一图片连续两次验证真实商品搜图。
+其余挑战关联和会话处理见 [海外短信复核记录](OVERSEAS_SMS_LOGIN.md)。服务端 Cookie 与 App 会话分别保存；后续仍需取得有效 App 会话，再以同一图片连续两次验证真实商品搜图。
 
 后续按用户要求核验市面上的淘宝号码供应商，发现 Grizzly SMS 大陆淘宝 API 项目等候选；价格、库存和取号前置条件见 [TAOBAO_NUMBER_PROVIDERS.md](TAOBAO_NUMBER_PROVIDERS.md)。尚未购买新号码。
 

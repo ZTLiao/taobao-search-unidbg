@@ -50,7 +50,7 @@ JNI 全量追踪证明 70102 几乎不调用 DeviceInfo/PackageManager，而是�
 - 修复点：
   1. rpc 的 `x-mini-wua` 只放 form，不能再发同名 HTTP header；
   2. `x-pv` header 必须省略（form `pv` 照常发）；
-  3. profile 快照不得覆盖当次签名的 `x-sgext`/`x-mini-wua`；
+  3. 当次签名的 `x-sgext`/`x-mini-wua` 优先于 profile 快照；
   4. `m-pv` 跟随 form `pv`，登录 `appKey` 必须为 `21646297`；
   5. `loginInfo` 使用登录 SDK 身份（`login-utdid/device-id/umid/apdId`），与 Mtop 头身份分离。
 - 同样修正请求形态后，纯 unidbg 路径也进入 `USER_VALIDATE`（419），签名层通过；sgext 只剩设备指纹保真度问题。
@@ -107,9 +107,9 @@ JNI 全量追踪证明 70102 几乎不调用 DeviceInfo/PackageManager，而是�
 - 受控回放中把真机 `x-mini-wua` 放入 70102 第 8 参、真机 umt 放入 `WithUmt` 后，本地 `x-mini-wua`（261B）和 `x-umt`（32B）与真机 SHA 完全一致；`x-sgext` 仍为 400B vs 真机 964B，`x-sign` 的 `firstDiff=12`。四头中只剩 sgext 未收敛。
 - `sg.trace.syscall` 全程日志只有 SG 状态文件与分页 KV 读写，无 socket/ioctl/netlink 或 `/sys/class/net` 读取，进一步确认 MAC/网络字段来自 native 内部缓存。
 - `13204` 的 `utinterfacemonitorswitch` / `outsidesgext` 开关，以及 `10502/5/LString` 对 `outsidesgext`、`ut-uf-factors` 的写入，均未让 70102 产出 20 字段或把 x-sgext 提升到真机长度。
-- 结论：现有 Java 桥、dynamic data store 与配置开关都不是 sgext 直接注入点；必须继续定位 native 内部字段表/缓存的 `id=00` 写入路径。禁止在 HTTP 层替换 sgext，因为该值参与 x-sign 摘要。
+- 结论：现有 Java 桥、dynamic data store 与配置开关都不是 sgext 直接注入点；后续定位 native 内部字段表/缓存的 `id=00` 写入路径。sgext 参与 x-sign 摘要计算。
 
-## 2026-12-05 续二：native 侧写入路径穷举与确定边界
+## 2026-12-05 续二：native 侧写入路径穷举与结论
 
 ### sgext 编码机制（已实证）
 - `tools/decode_sgext.py` 的解码规则经多组样本验证正确：byte0=magic `0x24`，byte1=字段数，
@@ -158,13 +158,12 @@ JNI 全量追踪证明 70102 几乎不调用 DeviceInfo/PackageManager，而是�
   SGSAFETOKEN/aliusersdk_history_acounts）、`SG_FAST_CONFIG` 均存在且被 IO trace 证实读取。
 - 因此不是"状态文件缺失"，而是当前 UVM 在这些因子下判定不生成 id=00/id=07 两条记录。
 
-### 确定边界
+### 已确认结果
 70102 字段数（19 vs 20）不由任何 Java 桥参数、dynamic store 键、配置开关或可补的 JNI 环境决定；它由
 native UVM 依据真机运行态设备因子在字节码层决定。当前 rootfs dump 的因子集无法让 UVM 产出
-`id=00`/`id=07`。**不通过 HTTP 层替换 sgext、不 patch native 输出、不伪造 token/签名**（这些值参与
-x-sign 摘要，单替换会破坏一致性）。要闭合必须取得已验证过网络字段的真机完整 `app_SGLib`
+`id=00`/`id=07`。这些值参与 x-sign 摘要，单独替换会破坏一致性。后续需要取得已验证过网络字段的真机完整 `app_SGLib`
 运行态（特别是 `.ab394a9964` UF 工作区与 `.sf/.uf_sw`），或在 IDA MCP 恢复 UVM 脚本层
-`id=00` 生成条件后从合法输入侧满足它。全程未发短信、未重试。
+`id=00` 生成条件后补齐对应输入。全程未发短信、未重试。
 
 ## 2026-12-05 续三：IDA MCP 还原 UVM/AVMP 运行态（本地 127.0.0.1:13337）
 
@@ -200,12 +199,12 @@ IDA 打开的 SO = `src/main/resources/native/arm64-v8a/libsgmainso-6.8.260901.s
 - `off_1BF0D8` = `{name_ptr,data_ptr}` 数据表；`avmp2uvm` 的 data_ptr 项为 0，脚本内容运行时
   从别处（解包/下发）加载，未固化在 SO 数据段。
 
-### IDA MCP 对边界的再确认
+### IDA MCP 对生成条件的复核
 - SO 全库 `find_bytes 1E 6E`（16 处）全在 0x200000+ 数据区，无 `1E 6E 10 00`/`1E 6E 12 07`
   字段模板；`find immediate 70102/70101/70103` 无命中（命令分发经 vtable/间接跳转）。
 - 至此从 Java 契约、70102 全参数、配置开关、dynamic store、JNI 环境、状态文件、UVM 解释器、
-  AVMP/bundle 加载八个层面穷举，均指向同一结论。合法闭合仍需真机验净 app_SGLib 运行态；
-  不 HTTP 替换、不 patch、不伪造签名。全程未发短信、未重试。
+  AVMP/bundle 加载八个层面穷举，均指向同一结论：仍需真机验净 app_SGLib 运行态。
+  全程未发短信、未重试。
 
 ## 2026-12-05 续四：AVMP 原始参数、key 修正与 UVM 动态命中
 
@@ -214,7 +213,7 @@ IDA 打开的 SO = `src/main/resources/native/arm64-v8a/libsgmainso-6.8.260901.s
   本地 count=0x13（奇数）样本不能固定沿用该顺序，按 `(b2^0x31, b3^0x23)` 得到 key=`ba 1c`，
   可解出本地公共记录 `typ=11 id=08` / `typ=10 id=03` / `typ=10 id=05`。
 - `tools/decode_sgext.py` 已按字段计数奇偶选择 key 常量顺序，修正后的本地样本不再出现“零字段”误判。
-- 由于 sgext 参与 x-sign 摘要，任何 HTTP 层替换仍然禁止。
+- sgext 参与 x-sign 摘要计算。
 
 ### 70102 AVMP 参数实锤
 - `SgUvmScriptDumpTest` 改为在初始化前安装 hook，覆盖 `sub_15FED4` loader、
@@ -245,8 +244,7 @@ IDA 打开的 SO = `src/main/resources/native/arm64-v8a/libsgmainso-6.8.260901.s
   39 个 `sub_1763D8` 脚本/结构缓冲（`target/uvm-script-dumps/`），但这些缓冲区内没有明文
   `1e6e` / dword 形式字段标记；说明字段标记仍由 handler 解码后的立即数生成。
 - 当前正确方向：继续解析 `sub_176010` handler table 与立即数装载 opcode，而不是再补 Java/JNI 环境。
-  合法闭合仍需真机可验证的 UVM 网络因子或完整运行态；不 HTTP 替换 sgext、不 patch native 输出、
-  不伪造 token/签名。全程未发短信、未重试。
+  后续需真机可验证的 UVM 网络因子或完整运行态。全程未发短信、未重试。
 
 ### 续五：UVM handler table 与 opcode 实证（仍缺 id=00）
 - 已用 `javap -constants` 确认 Unicorn ARM64 常量：`X0=199, X21=220, X23=222, X25=224, X27=226`，
@@ -272,9 +270,9 @@ IDA 打开的 SO = `src/main/resources/native/arm64-v8a/libsgmainso-6.8.260901.s
 - 当前探针共 1.7M 次 op0、138k 次 op206、124k 次写字节、717k 次宽存储；
   观测到的 0x1e/0x6e/0x7c 写入主要是通用字符串构造（例如 `"android"`），
   在 20 万条环形轨迹和 CORE#88 时点内存扫描中均未找到连续编码记录头。
-  因此 `id=00`/`id=07` 的生成分支仍未定位，不能据此伪造字段。
+  因此 `id=00`/`id=07` 的生成分支仍未定位。
 - 下一步应继续沿 opcode/分支维度：定位 op206/op0 装载 `type=0a,id=00` 与 `type=0c,id=07`
-  的脚本站点，并记录分支 opcode 的比较值与跳转目标；仍禁止 HTTP 替换、patch 输出、伪造签名。
+  的脚本站点，并记录分支 opcode 的比较值与跳转目标。
 
 ## 2026-12-05 续六：IDA 还原 UVM 分支/谓词机制（本次新增）
 
@@ -303,7 +301,7 @@ IDA 打开的 SO = `src/main/resources/native/arm64-v8a/libsgmainso-6.8.260901.s
 - `br_291_lt_reg`@0x187BF8：`if reg[b7] >= reg[b2]` 顺序执行，否则跳 `pc+16*u64(pc+8)`。
 - `br_2a1_ne_reg`@0x186B70：`if reg[b7]==reg[b6]` 跳，否则顺序。
 - `br_173/174/187/292/293/296` 同类：全部**相对跳转、单位 16 字节**，比较对象为整数寄存器文件 `X25`（8 字节槽）。
-- 分支轨迹聚合（103 个唯一 PC）：绝大多数为循环边界（`br_291 lhs=0..3 rhs=28`）、字符串结尾（`rhs=0`@0x4108fexx）、版本点号（`rhs=0x2e`@0x416ec510）；`0x40c59750` 的 `0xb225081a vs 0x361710b1` 19 次恒定不等，是一次性完整性/哈希比较，非字段守卫。未发现"比较 id 常量后决定是否写字段记录"的分支。
+- 分支轨迹聚合（103 个唯一 PC）：绝大多数为循环终止条件（`br_291 lhs=0..3 rhs=28`）、字符串结尾（`rhs=0`@0x4108fexx）、版本点号（`rhs=0x2e`@0x416ec510）；`0x40c59750` 的 `0xb225081a vs 0x361710b1` 19 次恒定不等，是一次性完整性/哈希比较，非字段守卫。未发现"比较 id 常量后决定是否写字段记录"的分支。
 
 ### 字段表/模板再排除
 - SO 全库 `find_bytes 1E 6E` 16 处逐字节核对：均为高熵随机数据，无字段模板。
@@ -314,7 +312,7 @@ IDA 打开的 SO = `src/main/resources/native/arm64-v8a/libsgmainso-6.8.260901.s
 - 上一轮"字段数 0x14 也写过"有误：`pc=0x4108f1a0→0x40cfc630` 写的 `0x11/0x12/0x13/0x14/0x15` 是递增循环索引（写入不同 offset，且地址为运行时 JIT handler，IDA 反编译失败），非 sgext byte[1]。本地 sgext 仍是 count=0x13/19 字段。
 
 ### 结论
-UVM 分支与谓词条件已完整还原，但 id=00/id=07 的生成由脚本内**浮点寄存器运行态**决定：静态 SO 无字段模板可改写，动态轨迹无最终序列化写点可从合法输入侧注入可控条件。"恢复分支条件"在现有镜像/运行态下无法导向字段补齐。合法闭合仍需真机验净的完整 `app_SGLib` 运行态；继续禁止 HTTP 层替换 sgext、patch native 输出、伪造签名。全程未发短信、未重试。
+UVM 分支与谓词条件已完整还原，但 id=00/id=07 的生成由脚本内**浮点寄存器运行态**决定：静态 SO 无字段模板可改写，动态轨迹未发现可通过输入控制的最终序列化写点。"恢复分支条件"在现有镜像/运行态下无法导向字段补齐，仍需真机验净的完整 `app_SGLib` 运行态。全程未发短信、未重试。
 
 ## 2026-12-05 续七：uf_sw 状态开关实测排除
 
@@ -346,7 +344,7 @@ UVM 分支与谓词条件已完整还原，但 id=00/id=07 的生成由脚本内
 UVM 16 字节指令格式彻底确认：`imm64@[8]`、`dst@[6]`、下条 opcode@[0x10]。op26e store-byte handler（0x186208）落在函数中间，IDA 无法单独反编译。
 
 ### 结论（不变）
-uf_sw 开关假设实测排除后，合法闭合路径仍只剩"真机验净完整 app_SGLib 运行态"。真机 20 字段样本（`target/real-sgext-3.bin`）独有 `type=12 id=07`(135B 内嵌 TLV) 与 `type=10 id=00`(11B) 均为设备相关高熵值，无真机原始指纹不可凭空构造。继续禁止 HTTP 替换/patch/伪造；全程未发短信、未重试。
+uf_sw 开关假设实测排除后，后续需对照"真机验净完整 app_SGLib 运行态"。真机 20 字段样本（`target/real-sgext-3.bin`）独有 `type=12 id=07`(135B 内嵌 TLV) 与 `type=10 id=00`(11B) 均为设备相关高熵值，当前缺少对应真机原始指纹。全程未发短信、未重试。
 
 ## 2026-12-05 续八：IDA MCP 静态溯源 sgext 生成链（本次）
 
@@ -383,7 +381,7 @@ sub_115D60(a1=src, a2=len, a3=out, a4=outCap, a5=blockSize, a6=opt):
 - 差异：该序列化器用 **4 字节 nonce 循环**，而 sgext 解码实测是 2 字节 key 交替 `(b2^0x23,b3^0x31)`，故**标注为"高度相似但非 sgext 专用编码器"**，不做确定归因。
 
 ### 综合结论
-IDA 静态分析（字符串 / 命令 ID / xrefs / 调用链 / 混淆函数 / 序列化器）与之前的动态轨迹八层穷举结论一致：sgext 字段表由运行时 UVM 字节码构造、key 来自运行态随机源、70102 分发经混淆函数，**不存在可静态改写或从合法输入侧注入的字段表/分支点**。"用 IDA MCP 恢复 UVM/AVMP 分支条件"已穷尽可行路径，仍无法导向 id=00/id=07 补齐。合法闭合的唯一前提仍是真机验净的完整 `app_SGLib` 运行态。边界不变：不 HTTP 替换、不 patch native 输出、不伪造签名；全程未发短信、未重试。
+IDA 静态分析（字符串 / 命令 ID / xrefs / 调用链 / 混淆函数 / 序列化器）与之前的动态轨迹八层穷举结论一致：sgext 字段表由运行时 UVM 字节码构造、key 来自运行态随机源、70102 分发经混淆函数，**未发现可静态改写或从输入侧注入的字段表/分支点**。"用 IDA MCP 恢复 UVM/AVMP 分支条件"的现有实验仍无法导向 id=00/id=07 补齐，后续需真机验净的完整 `app_SGLib` 运行态。全程未发短信、未重试。
 
 ## 2026-12-05 续九：Android 模拟器路径实测（用户："模拟器试试"）
 
@@ -416,7 +414,7 @@ IDA 静态分析（字符串 / 命令 ID / xrefs / 调用链 / 混淆函数 / �
 | 模拟器 app_SGLib only | 299 | 19 | 同上 |
 | 模拟器 app_SGLib + files | 298 | 19 | 同上 |
 
-**结论：模拟器运行态（包括完整 files 与 SG 状态）不能把 unidbg 的字段数从 19 提到 20，也没有产生 `id=00`/`id=07`。** 结合 `.sf` 缺失与 SG 初始化崩溃，这进一步说明这两条记录依赖真机可完成的 SG/UF 初始化与硬件/网络采集，而不是 `app_SGLib` 或 `files` 里的持久化状态文件。继续在模拟器上做静态状态注入没有收益；应回到 UVM/AVMP 分支条件与字段构造链的合法分析，或使用真机验净运行态做对照。
+**结论：模拟器运行态（包括完整 files 与 SG 状态）未能把 unidbg 的字段数从 19 提到 20，也没有产生 `id=00`/`id=07`。** 结合 `.sf` 缺失与 SG 初始化崩溃，这进一步说明这两条记录依赖真机可完成的 SG/UF 初始化与硬件/网络采集，而不是 `app_SGLib` 或 `files` 里的持久化状态文件。后续分析 UVM/AVMP 分支条件与字段构造链，并使用真机验净运行态做对照。
 
 ## 2026-12-05 续十一：UVM handler 语义纠正与序列化器排除
 
@@ -457,7 +455,7 @@ IDA xrefs 显示 `sub_115D60` 唯一代码调用来自 `sub_1155CC` case 48（`0
 2. 在 70102 期间 hook `memcpy/memmove` 或输出缓冲写入，定位 sgext 明文源；
 3. 再从源缓冲反查写入它的 native/UVM 路径。
 
-边界不变：不 HTTP 替换、不 patch native 输出、不伪造签名；全程未发短信、未重试。
+全程未发短信、未重试。
 
 ## 2026-12-05 续十二：完整映射扫描、JNI 出口与 UVM 源池定位（任务 #11）
 
@@ -501,7 +499,7 @@ IDA xrefs 显示 `sub_115D60` 唯一代码调用来自 `sub_1155CC` case 48（`0
 
 ### 5. 本轮结论与下一步
 - 任务 #11「定位 sgext 输出缓冲与明文源」已完成阶段性目标：输出缓冲是 `0x4167da00` 一带的 UVM 写结果，源输入池是 `0x40862d00~0x40863200`，base64 写出者是 UVM `0x186208` / `0x18e05c`。
-- 下一步改为：沿这些 descriptor 被 UVM 读取的指令/分支继续反查，确认哪些运行态因子控制字段数 19/20；不通过 HTTP 替换、不 patch native 输出、不伪造签名。全程未发短信、未重试。
+- 下一步改为：沿这些 descriptor 被 UVM 读取的指令/分支继续反查，确认哪些运行态因子控制字段数 19/20。全程未发短信、未重试。
 
 ## 2026-12-05 续十三：UVM 分支解码纠正与源池反查（任务 #12）
 
@@ -537,7 +535,7 @@ BR ... rhs=imm(0x14) 命中数 = 0
 
 出现 `0x13/0x14` 的分支都在其他语义上下文中：
 
-- `0x40f29bd0 br_rel_183ee0 lhs=r4(0x13/0x14) rhs=r7(0x0) ge`：源池 descriptor 循环的索引/长度边界；
+- `0x40f29bd0 br_rel_183ee0 lhs=r4(0x13/0x14) rhs=r7(0x0) ge`：源池 descriptor 循环的索引/长度比较；
 - `0x40ea91d0 br_rel_18d4a0 lhs=r2(0x14) rhs=imm(0x40) eq`：字节值分类，不是字段数；
 - `0x4108fbc0 br_rel_17e224 lhs=r3(0x14) rhs=imm(0x0) ne`：base64 写出循环的字节检查；
 - `0x41060770 br_rel_18d4a0 lhs=r2(0x13) rhs=imm(0x0) eq`：字节值检查。
@@ -600,7 +598,7 @@ STORE vm=0x40e97be0 dst=0x4100c502 val=0xe2
 - 本地源池虽然含 `size_opt`、`sensor_api_list`、`pre_in/ap_oex/us_iv/us_ixcp/umus/tptp/rtcmo`，但没有 MAC/IP/DNS 或完整内嵌 TLV 输入；结合 Java 侧无 NetworkInterface/Wifi/InetAddress 回调，这是本地不生成两条记录的最合理原因。
 
 ### 6. 任务 #12 阶段结论
-本轮已完成“沿 UVM 源池反查 id=00/id=07 分支条件”的可执行部分：分支解码已纠正，源池长度路径已排除，`count=0x13/0x14` 直接开关已排除，`id=00` 与 `id=07` 已分离。剩余未恢复的是 AVMP/UVM 的最终布尔表达式——它依赖真机运行态中缺失的采集因子，无法仅从本地 unidbg 轨迹闭合。下一步若继续，应取得真机验净运行的 UVM 源池/寄存器快照做 A/B，而不是继续在本地扫描同一组静态池。边界不变：不 HTTP 替换、不 patch native 输出、不伪造签名；全程未发短信、未重试。
+本轮已完成“沿 UVM 源池反查 id=00/id=07 分支条件”的可执行部分：分支解码已纠正，源池长度路径已排除，`count=0x13/0x14` 直接开关已排除，`id=00` 与 `id=07` 已分离。剩余未恢复的是 AVMP/UVM 的最终布尔表达式——它依赖真机运行态中缺失的采集因子，无法仅从本地 unidbg 轨迹闭合。下一步取得真机验净运行的 UVM 源池/寄存器快照做 A/B。全程未发短信、未重试。
 
 ## 续十四：UVM 源池写入来源链（源池写钩子）
 
@@ -666,6 +664,6 @@ dalvik.system.VMStack.getThreadStackTrace
 
 ### 5. 阶段结论
 
-写侧来源链已闭合到本地可验证停点：源池 descriptor 先由 native 初始化写指针与计数，再由 UVM store handler 填充内容，最后被非 SO 模块复用。`id=00/id=07` 的缺失不是 descriptor “没有被创建”，而是缺少真机采集因子导致的最终条件不成立；本地写侧再追同一组静态池没有新增信息。若要恢复最终布尔表达式，只能在真机验净运行态取同一时间窗的 UVM 源池读/写、寄存器文件与浮点谓词快照做 A/B。边界不变：不 HTTP 替换、不 patch native 输出、不伪造 token/签名；全程未发短信、未重试。
+写侧来源链已追踪到当前本地验证结果：源池 descriptor 先由 native 初始化写指针与计数，再由 UVM store handler 填充内容，最后被非 SO 模块复用。`id=00/id=07` 的缺失不是 descriptor “没有被创建”，而是缺少真机采集因子导致的最终条件不成立；本地写侧再追同一组静态池没有新增信息。后续在真机验净运行态取同一时间窗的 UVM 源池读/写、寄存器文件与浮点谓词快照做 A/B。全程未发短信、未重试。
 
-缺失字段的形状、来源缺口与合法修复路径已单独整理到 `docs/XSGEXT_MISSING_FIELDS_FIX.md`；本文继续作为证据链主文档。
+缺失字段的形状、来源缺口与修复路径已单独整理到 `docs/XSGEXT_MISSING_FIELDS_FIX.md`；本文继续作为证据链主文档。

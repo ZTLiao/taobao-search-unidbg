@@ -4,8 +4,10 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.github.unidbg.linux.android.dvm.Jni;
+import com.taobao.search.config.DeviceEnvironment;
 import com.taobao.search.config.TaobaoConstants;
 import com.taobao.search.jni.TaobaoJni;
+import com.taobao.search.login.RealDeviceProfile;
 import com.taobao.search.sign.SgPaths;
 import com.taobao.search.sign.SecurityGuardEngine;
 import com.taobao.search.sign.SignContext;
@@ -63,11 +65,18 @@ public final class EnvironmentAuditProbe {
                     SgPaths.totemPath(), TaobaoConstants.APP_KEY,
                     TaobaoConstants.APP_VERSION, true);
 
+            String profilePath = System.getProperty("device.profile", "config/simulated-device.json");
+            RealDeviceProfile profile = RealDeviceProfile.load(profilePath);
+            DeviceEnvironment.instance().configure(profile);
             SignContext ctx = new SignContext(
-                    "awJISchpPiMDADAJ3weNXszG",
-                    "Aiw8S8YGCUMNCOMAFfPJIdq-Pyb4740VtErxvLS58KdE",
-                    "", "", "231200@taobao_android_10.69.10",
-                    "openappkey=DEFAULT_AUTH", "27", "37.42195", "-122.084013");
+                    profile == null ? "awJISchpPiMDADAJ3weNXszG" : profile.utdid,
+                    profile == null ? "Aiw8S8YGCUMNCOMAFfPJIdq-Pyb4740VtErxvLS58KdE" : profile.deviceId,
+                    profile == null ? "" : profile.sid,
+                    profile == null ? "" : profile.uid,
+                    profile == null ? "231200@taobao_android_10.69.10" : profile.ttid,
+                    profile == null ? "openappkey=DEFAULT_AUTH" : profile.extdata,
+                    profile == null ? "27" : profile.xFeatures,
+                    "37.42195", "-122.084013");
             long t = System.currentTimeMillis() / 1000;
 
             handler.reset();
@@ -164,6 +173,7 @@ public final class EnvironmentAuditProbe {
         ex.addAll(EXCEPTIONS);
         root.put("jniExceptions", ex);
         root.put("buildProp", auditBuildProp());
+        root.put("environment", DeviceEnvironment.instance().audit());
 
         JSONObject out = new JSONObject(true);
         if (headers != null) {
@@ -178,7 +188,8 @@ public final class EnvironmentAuditProbe {
     }
 
     private static JSONObject auditBuildProp() {
-        File bp = new File("target/fake-build.prop");
+        File bp = DeviceEnvironment.instance().buildPropFile();
+        if (bp == null || !bp.isFile()) bp = new File("target/fake-build.prop");
         JSONObject o = new JSONObject(true);
         o.put("source", bp.getPath());
         o.put("exists", bp.isFile());
@@ -192,9 +203,7 @@ public final class EnvironmentAuditProbe {
             } catch (Exception ignored) {
             }
         }
-        String[] expected = {"ro.build.fingerprint", "ro.product.model", "ro.product.brand",
-                "ro.build.version.release", "ro.build.version.sdk", "ro.serialno",
-                "gsm.sim.operator.alpha", "wifi.interface", "net.dns1", "ro.secure", "ro.debuggable"};
+        String[] expected = DeviceEnvironment.EXPECTED_BUILD_PROP_KEYS;
         List<String> missing = new ArrayList<String>();
         for (String key : expected) {
             if (!present.contains(key)) missing.add(key);

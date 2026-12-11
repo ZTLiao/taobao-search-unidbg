@@ -79,9 +79,10 @@ public class TextSearchService {
         biz.put("bxFeature", "{\"TT\":1,\"data\":[],\"error_code\":20807,\"fetchTime\":0}");
         biz.put("canP4pVideoPlay", "false");
         biz.put("client_os", "Android");
-        biz.put("client_os_version", "35");
+        // 原样复刻时误用了 Android 35 AVD 的 sdk_gphone64_arm64；按 Pixel 2 / API 27 修正。
+        biz.put("client_os_version", "27");
         biz.put("countryNum", "156");
-        biz.put("device", "sdk_gphone64_arm64");
+        biz.put("device", "walleye");
         biz.put("elderHome", "false");
         biz.put("enablePicShot", "true");
         biz.put("gpsEnabled", "false");

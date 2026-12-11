@@ -4,6 +4,12 @@
 用途：x86_64 模拟器通过 libndk_translation 跑 arm64 SG SO，淘宝原生启动后
 约 5s 会在 libpie_dynamic/libsgmainso 翻译栈崩溃。因此不能用会反复重连的
 HTTP 桥接；这里只 spawn 一次，在进程早期挂上 hook，然后尽快调用签名并落盘。
+
+AVD 系统镜像仍是 Android 35 / x86_64（NDK translation 所需），但加载
+emulator_device_profile.js 把 App 可见的 Build/SystemProperties 覆盖为
+Google Pixel 2（walleye）/ Android 8.1.0 / OPM1.171019.011，避免
+sdk_gphone / Android 35 关键字进入采集链路。该覆盖只改静态设备字段，
+不伪造 native 四头，也不能补齐 UVM 真机运行态。
 """
 
 import json
@@ -16,6 +22,7 @@ DEVICE = 'emulator-5554'
 PACKAGE = 'com.taobao.taobao'
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLE = os.path.join(ROOT, 'tools', 'frida', 'rpc_sign_bundle.js')
+PROFILE = os.path.join(ROOT, 'tools', 'frida', 'emulator_device_profile.js')
 LOG = os.path.join(ROOT, 'target', 'frida-emulator-probe.log')
 
 INPUT = (
@@ -36,6 +43,10 @@ def main():
     session = dev.attach(pid)
     with open(BUNDLE, encoding='utf-8') as f:
         source = f.read()
+    with open(PROFILE, encoding='utf-8') as f:
+        profile = f.read()
+    # 拼进同一个脚本，复用 bundle 已初始化的 Frida Java bridge。
+    source = source + '\n// ===== AVD 设备画像覆盖 =====\n' + profile
 
     script = session.create_script(source)
 

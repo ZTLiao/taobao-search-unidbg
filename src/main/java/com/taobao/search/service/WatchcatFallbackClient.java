@@ -83,8 +83,9 @@ public class WatchcatFallbackClient {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
+            // 与设备画像 / fork AndroidEnvironment 同源：Pixel 2 / Android 8.1.0 / OPM1.171019.011。
             conn.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Linux; Android 13; Pixel) AppleWebKit/537.36");
+                    "Mozilla/5.0 (Linux; Android 8.1.0; Pixel 2 Build/OPM1.171019.011; wv) AppleWebKit/537.36");
             int code = conn.getResponseCode();
             InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
             if (is == null) { conn.disconnect(); return null; }

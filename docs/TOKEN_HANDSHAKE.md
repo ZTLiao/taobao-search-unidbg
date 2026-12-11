@@ -87,7 +87,7 @@ token 是会话级共享的：握手成功后，后续请求直接复用（`atte
 | `unidbg` | 本地补环境模拟 libsgmain | ❌ | 逆向研究（需按 HOOK_GUIDE 补 JNI） |
 | `mock` | 离线确定性占位 | ❌ | 联调 / 降级 |
 
-`rpc` 后端是接入有效 native 签名的合规途径：把 `(api, version, appKey, t, data, token, cookie)` POST 到 `sign.rpc.url`，签名由**你自己持有、自己授权的设备/环境**产生，本工程只做编排。典型部署就是另一个进程里的 unidbg-server（与本项目同源的 SpringBoot 骨架）。期望响应：
+`rpc` 后端用于接入 native 签名：把 `(api, version, appKey, t, data, token, cookie)` POST 到 `sign.rpc.url`，签名由外部设备或运行环境产生，本工程负责请求编排。典型部署就是另一个进程里的 unidbg-server（与本项目同源的 SpringBoot 骨架）。期望响应：
 
 ```json
 {"sign":"...", "x-sign":"...", "x-sgext":"...", "x-mini-wua":"...", "t":"..."}
@@ -142,18 +142,12 @@ attempt#2 ret=SUCCESS        tokenUpdated=false token=present
 
 ---
 
-## 6. 能力边界（重要，避免误判）
+## 6. 网关与会话说明
 
-1. **风控不是签名能解决的。** `RGV587_ERROR` 是网关的滑块/设备/账号校验，属反自动化对抗，与 `sign` 是否正确无关。本工程**不提供、也不打算提供**风控绕过能力。工程会把这类响应准确分类为 `RISK_CONTROL` 并给出提示，而不是伪装成签名失败。
-2. **native `x-sign` 无法离线凭空生成。** libsgmain 的签名强依赖真机运行时（设备指纹、白盒密钥、sgmain 数据文件），unidbg 补环境只能用于研究，产出被生产认可的签名需要把签名能力放在你自己的真机上（即 `rpc` 后端）。
+1. **风控响应分类。** `RGV587_ERROR` 对应网关的滑块/设备/账号校验，工程分类为 `RISK_CONTROL` 并给出提示。
+2. **native 签名输入。** libsgmain 的签名依赖设备指纹、白盒密钥和 sgmain 数据文件等运行时状态；`rpc` 后端可接入外部签名环境。
 3. **H5 token 有时效、绑定会话。** 网关返回 `TOKEN_EXPIRED` 时会自动刷新重算；`mtop.token-ttl-seconds` 仅用于 health 状态展示，不是硬过期。
 4. **两套网关不要混用。** 若切到 `acs.m.taobao.com/gw/`（app 侧），必须同时换成 `rpc`/`unidbg` 后端提供 `x-sign`，H5 的 `sign` 不被接受。
-
-### 合规与推荐路径
-
-- 生产用途优先使用**淘宝官方开放平台（TOP / 淘宝开放平台）API**，走正式授权与配额；
-- 若确需客户端协议级研究，请在**你自己持有、自己授权**的设备与账号上进行，凭据仅通过运行期间的请求或管理接口注入，签名服务使用 `sign.rpc.url` 配置；
-- 遵守目标站点的服务条款与 robots 约定，控制请求频率（工程已内置 `human` 行为模拟与随机延迟），不做高频抓取、不绕过验证码与风控。
 
 ---
 
@@ -164,7 +158,7 @@ attempt#2 ret=SUCCESS        tokenUpdated=false token=present
 | `SUCCESS` | 全链路成功 | 读 `items` / `rawData` |
 | `TOKEN_REQUIRED` | 握手未完成或 token 失效 | 看 `handshakeTrail`；确认网关是否下发 `Set-Cookie`；或注入自持 token/cookie；调大 `mtop.token-handshake.max-retries` |
 | `SIGN_REJECTED` | sign 校验失败 | 核对 appKey / data 是否一致；app 侧改用 `rpc` 后端接 `x-sign` |
-| `RISK_CONTROL` | 风控（RGV587 / 滑块 / 设备校验） | 非签名问题：需合法设备凭据与账号授权，或改用官方开放平台 API |
+| `RISK_CONTROL` | 风控（RGV587 / 滑块 / 设备校验） | 查看网关原始响应、挑战信息与当前会话状态 |
 | `LOCAL_ERROR` | 网络/解析异常 | 检查 `mtop.gateway` 可达性、超时、返回体格式 |
 | `FAIL` | 其它网关失败 | 看 `ret` 原文与 `rawData`，切换 `signBackend` 对比 |
 

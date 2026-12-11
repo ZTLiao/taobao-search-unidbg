@@ -30,7 +30,7 @@ java -jar C:\Users\pc\rea-tools\apktool\apktool_3.0.3.jar d --no-res -o target/s
 | `com/alibaba/wireless/security/securitybody/SecurityGuardSecurityBodyPlugin.smali:289` | 10103 (`0x2777`)，随后 LifeCycle、SecurityBodyAdapter、InvocationHandlerAdapter 初始化 | 空参 10103 不是整个插件初始化 |
 | 同文件 `:333` | 2 秒后调度内部 Runnable | 不可用命令返回证明异步任务完成 |
 | `com/alibaba/wireless/security/middletierplugin/SecurityGuardMiddleTierPlugin.smali:357` | 10104 (`0x2778`)，随后 executor.execute(Runnable) | middle-tier 还有 Java 异步逻辑 |
-| `com/alibaba/wireless/security/middletierplugin/SecurityGuardMiddleTierPlugin$а.smali:66` | 调用 `г/а/а.н(plugin, context)`，再 SensorUtil.init / MidBridge.init | 待核实的真实系统上下文依赖，不应直接编造其数据 |
+| `com/alibaba/wireless/security/middletierplugin/SecurityGuardMiddleTierPlugin$а.smali:66` | 调用 `г/а/а.н(plugin, context)`，再 SensorUtil.init / MidBridge.init | 待核实的真实系统上下文依赖 |
 | `com/alibaba/wireless/security/middletierplugin/д/в/а.smali:961` | 70101 (`0x111d5`) | 当前服务端统一签名初始化命令已经存在 |
 
 当前服务端顺序已包含 `10102 → 10101 → 10103 → 10104 → 70101`。缺口是 Java/Android 生命周期及其实际采集状态是否形成缓存，不能通过重复调用相同命令确认。smali 证据并未证明上述某个异步任务就是缺失两条记录的唯一来源。
@@ -62,7 +62,7 @@ classes.dex               cdefc002c0467b50fb907337cfd20991bcda35bef7be81e1fe2188
 
 ## 4. 解码和样本回归
 
-修正原文 `id=00` 的偏移错误：五个 11B 样本中 `0x70` 均位于 **0-based 0/4**，不是 0/5。对应布局为 `70 <3 bytes> 70 <6 bytes>`。同时修正解码器对字段边界的处理：仅完整 `1e 6e <type> <id> 7c` 是新记录，末尾裸 `1e 6e` 是终止标记，不计入最后一个值。
+修正原文 `id=00` 的偏移错误：五个 11B 样本中 `0x70` 均位于 **0-based 0/4**，不是 0/5。对应布局为 `70 <3 bytes> 70 <6 bytes>`。同时修正解码器对字段分隔的处理：仅完整 `1e 6e <type> <id> 7c` 是新记录，末尾裸 `1e 6e` 是终止标记，不计入最后一个值。
 
 Python 解码器改为按标记统计候选 XOR key，不再完整解码 65536 次；只有唯一且至少两个标记支持的候选才接受，否则报告解码不确定。Java 使用相同识别方法。该识别仍是已观察格式的启发式解析，不是已恢复的完整 TLV 协议。
 

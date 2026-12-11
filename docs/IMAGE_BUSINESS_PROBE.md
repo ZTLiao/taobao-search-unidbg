@@ -125,7 +125,7 @@ App 使用自身的当前会话，HTTP 请求的 token/cookie 不会导入 App�
 
 `app-business` 仅为图片分支增加能力；文本搜索没有对应业务桥接。
 
-## 结果边界与下一步
+## 结果说明与下一步
 
 - `business_success` 要求收到成功业务回调及 `retCode=SUCCESS`，仍需检查真实商品或结果页，不能仅凭此标志验收。
 - `gateway_rejected` 表示观察到该图片 API 的失败响应，接口优先返回网关原文。

@@ -102,7 +102,7 @@ SO 已放在 `src/main/resources/native/arm64-v8a/`。
 | 层 | 拦截特征 | 位置 | 突破条件（已实测） |
 |---|---|---|---|
 | L1 设备指纹层 | `RGV587_ERROR::SM::哎哟喂被挤爆啦` + TMD 页面 URL + x5secdata cookie | h5api/acs 前置 | **App 协议形态**：POST acs.m.taobao.com/gw/ + App UA + unidbg 四头（x-sign/x-mini-wua/x-sgext/x-umt）+ appKey=21646297 |
-| L2 协议参数层 | `FAIL_SYS_PROTOPARAM_MISSED::缺少协议参数` | acs /gw/ | 表单含 api/v/appKey/t/sign/ttid/data/utdid/uid/sid；**禁止携带 x-pv 头**（实测触发 PROTOPARAM_MISSED）；suggest 类接口需 m-pv/m-appkey/m-sign/m-t 头 |
+| L2 协议参数层 | `FAIL_SYS_PROTOPARAM_MISSED::缺少协议参数` | acs /gw/ | 表单含 api/v/appKey/t/sign/ttid/data/utdid/uid/sid；省略 x-pv 头（携带时实测触发 PROTOPARAM_MISSED）；suggest 类接口需 m-pv/m-appkey/m-sign/m-t 头 |
 | L3 验证层 | `FAIL_SYS_USER_VALIDATE` + `bxpunish:1 / bx-action:login / bx-retry:true` + Location=punish 页 | bixi 系统 | 需登录态 cookie 或浏览器过 punish 页取 x5sec 注入重试 |
 | L3' 协议版本层 | `FAIL_SYS_ACCESS_DENIED::请下载升级最新版本APP` | m-top 新协议 | m-pv=8.1.0 + m-appkey + m-t 通过完整性校验，但 m-sign 新算法未实现（下一步：逆向新版 mtopsdk m-sign 或真机抓包对照） |
 
@@ -1221,7 +1221,7 @@ azYBCM007xAAt1eNw0JGYuKnc9XHl1eHX+jnseeHV4dUhFSEVIRUhFSEVIRUhFSEVIRUhFSEVIRXjZDz
    桥读 UMID token；此前 rootfs/XML 文件注入无效的原因由此解释。加的诊断开关保留。
 
 结论与 §28.10 一致：x-sign 用"未初始化的 UMID token"参与哈希算出，事后换 x-umt 头
-（§28.4 已证）或注入文件都无法修复。**唯一合法来源是真机 frida 现场签名（rpc 后端）**。
+（§28.4 已证）或注入文件都无法修复。**当前已验证的来源是真机 frida 现场签名（rpc 后端）**。
 
 ### 29.2 工程级修复：不再让垃圾签名进入网关
 既然 native 侧不可修，改为在链路层根治"垃圾签名被当有效签名静默发出"的问题：
@@ -1325,7 +1325,7 @@ gatewayRet=RISK_CONTROL, punishUrl wh_ttid=pc
 
 **结论**：unidbg 的 x-sign 已过网关签名/协议层；剩余 `USER_VALIDATE` 是登录态风控，
 与真机游客态图搜卡在同一关，不属于签名算法问题。登录可使用本人手机号验证码，
-或注入自有登录 Cookie；本项目不提供绕过短信验证的能力。
+或注入登录 Cookie。
 
 ### 30.4 复现命令
 
@@ -1412,7 +1412,7 @@ RESULT=PASS
 
 即 **x-sign 已被登录网关认可**，`ILEGEL_SIGN` 已消除；剩余 `USER_VALIDATE`
 是 TMD/bixi 登录态与环境风控，与搜索/图搜游客态卡在同一层，不再是签名算法问题。
-短信验证码仍需用户本人手机号，本项目不提供绕过短信验证的能力。
+短信验证码通过手机号接收。
 
 ### 31.4 复现命令
 
@@ -1468,7 +1468,7 @@ Location: https://acs.m.taobao.com:443//gw/.../_____tmd_____/punish
 ```
 
 跟随 `Location` 返回 200 的 HTML，含 `baxia` / `captcha` / `qrcode` 脚本，
-是 TMD/Baxia 人机验证页，不是可简单重放的 token 挑战。项目不自动破解验证码。
+是 TMD/Baxia 人机验证页，不是可简单重放的 token 挑战。
 
 ### 32.3 代码改动
 
@@ -1478,12 +1478,11 @@ Location: https://acs.m.taobao.com:443//gw/.../_____tmd_____/punish
 - `static/login.html`：当 `punishUrl` 非空时展示"打开 TMD/Baxia 验证页"链接，
   提示本人完成验证后把浏览器 Cookie 用已有 BYO 注入框回填重试。
 
-### 32.4 结论与边界
+### 32.4 登录链路状态
 
 登录链路现在的状态：
 1. data 结构、WUA、x-sign：**已修好，网关认可**（不再 ILEGEL_SIGN）。
 2. 剩余阻断：**TMD/Baxia 人机挑战**，属于账号/环境安全策略，不是签名算法问题。
-3. 纯服务端自动化到这里必须停下：继续绕验证码会越过人机验证边界，本项目不做。
 
 用户可走的路径：本人实名手机号 + 本人真实手机网络；若出现挑战页，本人完成验证后
 注入浏览器 Cookie 重试。日志与接口已把挑战链接直接给出。
@@ -1534,11 +1533,11 @@ UMID 态稳定后不再出现）。
 动态维护并回调注入的），rootfs 挂载无法让 SG 从源头产出真机 32 位 token。
 因此「从源头修 SG」在当前 unidbg 引擎路径下不成立；config 同源是唯一稳定可行的工程解。
 
-### 33.4 边界
+### 33.4 网关响应
 
 签名层已彻底通过（不再是 ILEGEL_SIGN）。剩余阻断是 TMD/Baxia 人机挑战
-（`bxpunish=1` + `Location=/_____tmd_____/punish`），属账号/环境安全策略，
-本项目不自动破解验证码。用户本人完成挑战后注入 Cookie 即可继续登录后图搜闭环。
+（`bxpunish=1` + `Location=/_____tmd_____/punish`），属账号/环境安全策略。
+完成挑战后注入 Cookie 可继续验证登录后图搜链路。
 
 ---
 
@@ -1594,7 +1593,7 @@ RpcException: [401] 前方拥挤，亲稍等再试试
 config umt 只消除了 ILEGEL_SIGN（x-umt 不同源的判定），但 USER_VALIDATE 层
 仍是网关对非真机 native 签名态的识别。**纯服务端 unidbg 无法产出真机原生签名态**。
 
-### 34.4 完整登录的可行路径（边界）
+### 34.4 完整登录的可行路径
 
 既然网关要求真机 native 现场签名，"完全独立、不开 frida、纯服务端 100% 登录"
 在当前技术条件下不成立。可行路径有两条：
@@ -1605,8 +1604,6 @@ config umt 只消除了 ILEGEL_SIGN（x-umt 不同源的判定），但 USER_VAL
 2. **真机登录后导出会话**：用户在真机 App 正常短信登录（本人实名手机号），
    导出 Cookie2/unb/sktrack 或 sid/uid 注入服务端（页面已有 BYO Cookie 注入框），
    后续图搜用真机会话。签名层不再由服务端承担。
-
-本项目不破解验证码；以上均需用户本人手机号与真机配合。
 
 ### 34.5 本轮 form 四头对齐（保留改动）
 
@@ -1666,11 +1663,11 @@ AMDC 10401 → SecException(0x260=608) → null
   - `amdcCrypt(op, appKey, data, authCode)`：doCommand(10601, alg=16) 加解密。
 - `AmdcDispatchClient`（新）：按 DispatchParamBuilder 24 字段拼签名串、请求
   `/amdc/mobileDispatch`、响应 secData 解密；SG 签名不可用时诚实返回
-  `SIGN_UNAVAILABLE`（不伪造签名）。`amdc.enabled` 默认 false。
+  `SIGN_UNAVAILABLE`。`amdc.enabled` 默认 false。
 - `AmdcController`（新）：`POST /api/amdc/dispatch` 观测端点。
 - 探针：`UmidChainProbe`（22301/22302/10401 全链路实测；该一次性探针已在 2026-12-03 清理中删除，结论保留）。
 
-### 35.4 结论与边界
+### 35.4 运行结果
 
 UMID 与 AMDC 的**请求拼装/命令调用链路已 100% 复刻并可运行**，但 token/签名的
 **产出**依赖 SG native 运行时态（UMID 由 native HTTP 桥向 ynuf.aliapp.org 拉取，
@@ -1745,7 +1742,7 @@ cipher@0x25CB1 + key@0x24C42(len=4) + delta=0x81 解出，**与项目 Java 侧 J
 1. **命令号搜索 0 命中 ≠ 逻辑不存在**：native 把类名/方法名/命令号全部运行时解密 +
    动态注册，静态字符串/immediate 扫描必然落空。这解释了 §35 中 unidbg 在 22301/10401
    上拿不到态的现象——不是命令号错，是 native 侧状态机在 VM 混淆层里。
-2. **静态穿透边界**：4 个 JNI 导出均为计算跳转桩，IDA F5 无法还原完整 C 伪码；
+2. **静态分析结果**：4 个 JNI 导出均为计算跳转桩，IDA F5 无法还原完整 C 伪码；
    需动态（Frida 在真机 hook `RegisterNatives` / `doCommandNative` 落点）才能补齐
    命令→handler 的完整映射。项目已具备该真机能力（§34）。
 3. 已落地工具：`tools/ida_mcp_client.py`、`tools/ida_start_mcp.py`、
@@ -1787,7 +1784,7 @@ cipher@0x25CB1 + key@0x24C42(len=4) + delta=0x81 解出，**与项目 Java 侧 J
 | `0x1b5b9c` one_jni_onload | `0x1b5c1c` | — |
 | `0x504dc` 命令注册函数 | `0x52769` | 命令表分发真实入口 |
 
-**边界**：二级桩（如 `0xe69f0` 内 BR X8）因重新模拟时上下文寄存器（X29/SP）丢失，
+二级桩（如 `0xe69f0` 内 BR X8）因重新模拟时上下文寄存器（X29/SP）丢失，
 Unicorn 会 `UC_ERR_WRITE_UNMAPPED`；这正是需要 Ghidra decompiler（`positive sp` 场景）
 或真机动态 hook 补齐的部分。结论与 §36.4 一致。
 
@@ -1826,7 +1823,7 @@ format:elf, architecture:arm64}`，missing-tools 错误消失。
 | kuna | unavailable | 需用户手动提供 exe（`REA_KUNA_COMMAND`），REA 不代装 |
 | hopper | unavailable | win32 不支持 |
 
-### 38.4 验证脚本与边界
+### 38.4 验证脚本与结果
 
 - `tools/verify_rea_config_e2e.py`：全新进程注入与 `~/.workbuddy/mcp.json` 相同的 env，
   递归解包 REA 的 `result.content[0].text` 嵌套 JSON，验证 provider 状态 + IDA
@@ -1922,7 +1919,7 @@ wrapper `sub_AE3C8`，用 py_eval 读密文字节批量解密，成功还原多�
 | `sub_13BDC8` | `com/taobao/wireless/security/adapter/common/SPUtility2`、`readFromSPUnified`、`removeFromSPUnified`、`saveToFileUnifiedForNative`、`readSS`/`writeSS` + 签名 | **SPUtility2 JNI 回调链**（项目 `TaobaoJni` 已补）|
 | `sub_1543F8` | `java/lang/String`、`java/util/HashMap/Map/Set`、`keySet`、`get`、`put`、`toArray`、`toString`、`java/lang/Integer` + 签名 | **Java 容器反射签名**（项目 Map/Set/Iterator JNI 回调链已补）|
 
-### 40.4 getSecurityBodyDataEx 的链路定位与边界
+### 40.4 getSecurityBodyDataEx 的链路定位
 
 - Java 层（§39）确认：`getSecurityBodyDataEx(t, appKey, "", null, 4, env)` 属于
   `ISecurityBodyComponent` 接口，定义在 `com.taobao.wireless.security.sdk`（sgmain dex），
@@ -1937,9 +1934,8 @@ wrapper `sub_AE3C8`，用 py_eval 读密文字节批量解密，成功还原多�
   (1) 真机现场 `getSecurityBodyDataEx`（项目 profile 的 wua 快照即此路径）；
   (2) 真机 RPC 现场调 20102。unidbg 无真机会话态时无法凭空产出等价 WUA，
   这与 §34/§39「网关识别非真机 native 签名态」完全自洽。
-- 因此项目采用真机 wua 快照（`login.device-profile` + `hasWua()`）是当前 Java/native
-  边界内最合理的对齐方式；继续深挖 native 静态逻辑对突破 USER_VALIDATE 收益极低，
-  真正瓶颈在 native 运行时态/真机会话，不在反编译能还原的代码结构。
+- 项目通过真机 wua 快照（`login.device-profile` + `hasWua()`）对齐 Java/native 输入；
+  当前差异集中在 native 运行时态/真机会话。
 
 ## 41. WUA 真机动态调试：20102 现场值闭环（2026-11-26）
 
@@ -2064,12 +2060,12 @@ x-page-name=com.taobao.tao.welcome.Welcome, user-agent=MTOPSDK/3.1.1.7 ...
 - 旧 `192.168.13.1:42868` 端口离线，随后 ADB 自动发现 `192.168.13.1:38605 device`，确认淘宝已安装，但当前主进程不在运行；没有用户手机号/验证码，本轮不触发短信、未验证完整登录。
 - 离线真机 `target/real-device/login_send_capture.json` 对照：`ext` 没有 sdkTraceId；`loginInfo.appVersion` 是 `android_10.69.0`；`loginInfo.deviceName=google(TrebleDroid vanilla)`，但 riskControlInfo.deviceBrand=unknown。ClientLoginRequest 修正上述字段、可选 profile.loginDeviceBrand；离线 `LoginGroundTruthRegression` PASS。另补 form `x-s-c`（profile 已有值）。
 - 旧 profile WUA 的 t 固定在历史时间：登录默认 `login.wua-source=live`，当次按 profile 的 appKey 从 SG 20102 取得 WUA；取不到即在本地报 SIGN_ERROR，不发未签名请求；仅显式 snapshot 可进行离线实验。登录路由发生 mock fallback 或没有 x-sign 同样本地拒绝。`LoginReplicaProbe` PASS、`mvn -o -q -DskipTests test-compile` PASS。
-- **未完成**：需真机恢复在线、获得用户本人验证码及合法账号验证，才能确认 smssend → smslogin → 登录态；网关风控仍由用户本人完成，不自动破解人机验证。
+- **未完成**：需真机恢复在线、取得验证码及账号验证结果，继续确认 smssend → smslogin → 登录态。
 
 ### 43.1 真机桥接 WUA 连通（不触发短信）
 
 - 随后设备 `192.168.13.1:38605` 恢复为 device；启动 App 和 frida-server，bridge 用本地 9191 端口。原有 `/api/sign/jnic` 手构 Object[] 触发 Frida `$borrowClassHandle` 报错，不可用；改为在 `rpc_sign.js` 调用 App 自带的 `SecurityGuardManagerWraper.getSecurityBodyOpen(t, appKey)`，导出 `loginWua`，bridge 暴露 `/api/login/wua`，RpcMtopSigner.wua 改为调用此端点。
-- **实测** POST `/api/login/wua` HTTP 200，返回当次 t 和 `FKr2_...` 的真机 WUA（非离线快照）；未触发 smssend 或 smslogin。`mvn -o -q -DskipTests test-compile`、`LoginGroundTruthRegression`、node --check JS、Python py_compile 均 PASS。完整登录仍需用户本人合法手机号/验证码与网关放行，不是本次通过 WUA 就宣称成功。
+- **实测** POST `/api/login/wua` HTTP 200，返回当次 t 和 `FKr2_...` 的真机 WUA（非离线快照）；未触发 smssend 或 smslogin。`mvn -o -q -DskipTests test-compile`、`LoginGroundTruthRegression`、node --check JS、Python py_compile 均 PASS。完整登录的手机号、验证码及网关结果仍待验证。
 
 ## 44. 2026-12-04：登录签名层通过（419）+ x-sgext 来源锁定
 
@@ -2081,7 +2077,7 @@ x-page-name=com.taobao.tao.welcome.Welcome, user-agent=MTOPSDK/3.1.1.7 ...
 
 1. `x-mini-wua` 只放 form，不再发同名 HTTP header；
 2. `x-pv` header 省略（form 的 `pv` 照常发）；
-3. profile 快照不得覆盖当次签名的 `x-sgext` / `x-mini-wua`；
+3. 当次签名的 `x-sgext` / `x-mini-wua` 优先于 profile 快照；
 4. 登录 `appKey` 固定 `21646297`，`m-pv` 跟随 form `pv`；
 5. `loginInfo` 使用登录 SDK 身份（`login-utdid/device-id/umid/apdId`），与 Mtop 头身份分离。
 

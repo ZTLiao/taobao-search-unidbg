@@ -141,7 +141,7 @@
 
 国内商业候选优先保留 [Onebound 当前图片搜索文档](https://open.onebound.cn/help/api/tglobal.item_search_img.html) 与
 [上传文档](https://open.onebound.cn/help/api/tglobal.upload_img.html)，其上传—搜索链比只有宣传文案的资料更便于联调。
-仍缺 key/secret，未取得真实业务返回；商品身份、价格时效、分页与收费边界均未验收。
+仍缺 key/secret，未取得真实业务返回；商品身份、价格时效、分页与收费规则均未验收。
 
 ## 本项目下一步与复现
 

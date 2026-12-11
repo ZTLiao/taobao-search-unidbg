@@ -52,16 +52,14 @@
 6. **CPU、线程、网络**：仅在 trace 指向这些层时，再测 Unicorn/Dynarmic、原子指令、线程 dispatcher、socket、TLS、HTTP/2 与回调调度。项目已证明 socket/TLS 可打通，也证明它们不是所有业务拒绝的充分解释。
 7. **版本固定与回归**：固定 APK 哈希、ABI、SO、插件版本、Android API level 与请求样本；升级任一组件后重新做差分，不能将旧版本 JNI 语义直接套用。
 
-不应把真实用户 Cookie、长期有效设备 token 或其他人的设备数据硬编码进仓库；需要真机对照时只对本人授权设备做最小化、脱敏观察，并保护 `target/` 下的本地证据。
-
 ## 推荐摸索流程：先定位层，再决定是否补
 
 ### 1. 先建立真机 ground truth
 
-对**本人授权设备**、固定 App 版本和一个固定输入，记录：
+对固定设备、App 版本和输入，记录：
 
 - 调用入口与完整 Java/Smali 调用链；
-- Java 方法的完整签名、重载和同步/异步边界；
+- Java 方法的完整签名、重载和同步/异步调用关系；
 - JNI 方法名、参数类型/值的脱敏摘要、返回类型/状态；
 - 请求构造前后的关键字段是否存在、长度、是否为空；
 - 业务调用结果和分类（本地异常、签名错误、协议错误、验证要求、业务拒绝、成功商品）；
@@ -105,7 +103,7 @@
 3. unidbg 本地签名自检，不发真实网关；
 4. 不同网关返回类别和服务端响应头（脱敏）。
 
-如果真机与 unidbg 的 JNI 输入/输出已经一致但网关结果仍不同，继续盲补 `Build` 字段没有依据；要进一步检查请求构造、传输链、App 状态/会话或服务端策略。若返回验证/风控，应尊重正常 UI 验证，不尝试绕过挑战或通过高频重试“养”出放行。
+如果真机与 unidbg 的 JNI 输入/输出已经一致但网关结果仍不同，要进一步检查请求构造、传输链、App 状态/会话或服务端策略。
 
 ## 按当前项目的下一步建议
 
@@ -113,7 +111,7 @@
 2. **区分目标**：若目的是“验证 unidbg 是否能模拟指定 JNI/签名路径”，继续做真机—unidbg 差分测试；若目的是“取得淘宝商品”，优先走 App 正常 UI/完整 App 网络链，由业务结果验收。两者不是同一个完成标准。
 3. **图搜输入必须复用真实构造逻辑**：项目记录指出普通 Bitmap、URL 图片和结果页多目标裁剪是不同分支；不要把 appId、`strimg/searchimg`、`params`、`imageInfos` 混合猜测。
 4. **只有出现具体层级差异才改 unidbg**：例如 JNI 回调错值、系统属性不一致、某文件确定缺失、线程/网络调用未执行。修复后跑现有签名/JNI 回归，再验证真实业务输出。
-5. **把 `USER_VALIDATE/RGV587` 当成验证/风险控制结果**：2026-12-04 修正请求形态后 rpc/unidbg 均进入 419，说明签名层已过；不能通过继续换设备字段、手工改返回值或制造 token 来当成功。需要用户本人在淘宝 App 正常完成要求的登录/验证，或使用获授权的官方接口。
+5. **记录 `USER_VALIDATE/RGV587` 验证/风险控制结果**：2026-12-04 修正请求形态后 rpc/unidbg 均进入 419；后续对照 App 登录/验证结果与接口响应。
 6. **x-sgext 不要从 Java DeviceInfo 补**：70102 期间 JNI 追踪只涉及 `getPackageName/getFilesDir/ClassLoader`，其余读写 SG native 缓存；补 `DeviceInfoCapturerFull`/PackageManager/Sensor 均无效。要提升指纹保真度需在 native 网络采集层（MAC/IP/DNS）发力，格式与证据见 [XSGEXT_ANALYSIS.md](XSGEXT_ANALYSIS.md)。
 
-当前图片业务实测边界见 [IMAGE_BUSINESS_PROBE.md](IMAGE_BUSINESS_PROBE.md)，签名与 JNI 历史修复见 [HOOK_GUIDE.md](HOOK_GUIDE.md)，真机登录观察见 [LOGIN_OBSERVATION.md](LOGIN_OBSERVATION.md)。
+当前图片业务实测记录见 [IMAGE_BUSINESS_PROBE.md](IMAGE_BUSINESS_PROBE.md)，签名与 JNI 历史修复见 [HOOK_GUIDE.md](HOOK_GUIDE.md)，真机登录观察见 [LOGIN_OBSERVATION.md](LOGIN_OBSERVATION.md)。

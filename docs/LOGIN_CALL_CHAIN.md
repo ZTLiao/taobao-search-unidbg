@@ -126,9 +126,9 @@ AliUserSmsCodeViewNew.onKeyDown
   `/api/login/device-token-sign → AlibabaSecurityTokenService.sign(key,TreeMap)`；TreeMap
   参数按登录/自动登录分别包含 appKey/appVersion/havanaId/timestamp/sdkVersion，
   自动登录另带 autoLoginToken。得到的 `deviceTokenKey/deviceTokenSign` 写入后续 loginInfo；
-  失败则省略，不伪造。unidbg 暂无 SafeToken 通道，因此该后端下不会发送 deviceTokenSign。
+  失败则省略。unidbg 暂无 SafeToken 通道，因此该后端下不会发送 deviceTokenSign。
 
-已知边界：密码/扫码/人脸请求与服务端状态已按反编译迁移，但没有本轮真机动态样本，
+当前状态：密码/扫码/人脸请求与服务端状态已按反编译迁移，但没有本轮真机动态样本，
 在线时仍需逐分支核对 API 映射、字段和结果；人脸活体依赖官方 RP SDK，服务端只拿/交 token。
 `token.get`、`autologin` 的完整请求字段仍缺抓包原文，autologin 在历史动态证据里 App 自身
 曾返回 `FAIL_BIZ_INVALID_TOKEN/13066`；H5/UCC 只续接带 token 的回跳，IV 动作仅回报。
@@ -146,9 +146,9 @@ AliUserSmsCodeViewNew.onKeyDown
 以及注销失败保留本地会话。共 17 项登录测试通过，全量 25 项通过；
 本轮没有向真实号码发码或提交验证码。
 
-## 服务端与 unidbg 准备边界
+## 服务端与 unidbg 准备情况
 
 目前可以据静态关系划分 UI 参数收集、Task 调度、RPC 请求构造、网络发送及响应处理层，
 但这些材料不足以声明纯服务端或 unidbg 登录已经可用。下一步应基于实际出现的调用栈定位
-JNI 边界与必要 Android 环境依赖；当前探针没有采集 native 函数执行、签名输入输出或设备密钥。
+JNI 调用关系与必要 Android 环境依赖；当前探针没有采集 native 函数执行、签名输入输出或设备密钥。
 本轮不为补日志退出登录、清空数据或重复提交短信验证码。
