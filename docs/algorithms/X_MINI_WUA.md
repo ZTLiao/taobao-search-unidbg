@@ -8,7 +8,7 @@
 `SecurityGuardEngine.sign()` 在 `doCommandNative(70102)` 内同步产出 `x-mini-wua` 与 `x-sign / x-sgext / x-gst / x-umt`：
 
 - 上层客户端对齐 `getSecurityBodyDataEx(style=8)` 调用链
-- 70102 参数 2 `useWua`：默认 `DvmBoolean(false)`，可通过 `-Dsg.sign.use-wua-empty=true` 切到真机空串形态
+- 70102 参数 2 `useWua`：固定 `DvmBoolean(false)`（真机 dump 的空串形态在 unidbg 内会触发 native `BackendException`，不可用）
 - 70102 参数 8 `miniWua`：默认 `null`（由 native 自产），受控探针可注入真机值做 A/B
 - 生产产出长度 **101 字符**（base64 形态），已经网关 `x-aserver-sret=SUCCESS` 验收
 

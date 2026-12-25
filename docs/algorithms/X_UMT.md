@@ -1,6 +1,6 @@
 # `x-umt` 算法与 UMID token 链路
 
-> 状态：**生产路径已通过真实网关验收**（32 位 hex 服务端下发 ck 与模拟设备身份绑定）；独立从零纯本地生成网关认可的 32B native UMID token 仍未完成（见 §4 边界）。
+> 状态：**生产路径已通过真实网关验收**（32 位 hex 服务端下发 ck 与模拟设备身份绑定）；2026-12-25 已实测证伪 22301 独立生成路径，`x-umt` 正式依赖定为 SG_NET 服务端 ck（见 §4）。
 
 ## 1. 角色与参与位置
 
@@ -24,14 +24,13 @@ http://cdn.ynuf.aliapp.org/u6vr/g9m6/1gkepoi?pn=com.taobao.taobao&pv=10.69.0&pt=
 响应 JSON 中的 `"ck":"<32 hex>"` 被解析并覆盖 `preferredUmt`：
 
 ```java
-if (url.contains("ynuf.aliapp.org") && !"false".equalsIgnoreCase(
-        System.getProperty("sg.umid.adopt-ck", "true"))) {
+if (url.contains("ynuf.aliapp.org")) {
     Matcher ck = Pattern.compile("\"ck\"\\s*:\\s*\"([0-9a-fA-F]{32})\"").matcher(response);
     if (ck.find()) preferredUmt = ck.group(1);
 }
 ```
 
-该 ck 由 UMID 服务端按本次模拟设备身份签发，因此是**纯服务端自产会话 token**，不来自真机抓包；每次全新模拟设备身份会得到不同的 ck。可通过 `-Dsg.umid.adopt-ck=false` 关闭采纳。
+该 ck 由 UMID 服务端按本次模拟设备身份签发，因此是**纯服务端自产会话 token**，不来自真机抓包；每次全新模拟设备身份会得到不同的 ck。生产链路始终采纳该 ck（无关闭开关）。
 
 ## 3. 设备画像内的静态 UMID 字段
 
@@ -41,6 +40,29 @@ if (url.contains("ynuf.aliapp.org") && !"false".equalsIgnoreCase(
 
 - 尚未在 unidbg 内独立从零生成「网关直接认可、无需服务端 ck 下发」的 32B native UMID token；`initUmidAndGetToken` 路径（`-Dexport.umid=true`）仍属研究态。
 - 当前生产验收使用 `sg.token.getter.hook=true` + SG_NET ck 采纳，已在全新模拟设备身份下通过 `SUCCESS + smsSid`。
+
+### 2026-12-25 收口实验：22301 独立链证伪，SG_NET 定为正式依赖
+
+命令（仅本地出签，不发包）：
+
+```bash
+T=$(date +%s)
+java -cp "target/test-classes;target/classes;$(cat target/cp.txt)" \
+  -Dexport.profile=config/pure-server-device.json -Dexport.data=target/pure-server-data-sim.json \
+  -Dexport.t=$T -Dexport.out=target/pure-server-sign-umid.json -Dexport.umid=true -Dsg.calllog=true \
+  com.taobao.search.sign.PureServerSignExport
+```
+
+实测结果（`target/umid-exp.log`）：
+
+| 阶段 | 日志/产物 | 结论 |
+|---|---|---|
+| SG 初始化 | `[SG_NET] ... 采纳服务端 ck 作为本次 UMID len=32` | 32 hex ck 来自 ynuf 服务端签发 |
+| 22301 初始化 | `SG UMID 22301 init ret=1` | native 初始化返回成功 |
+| token 读取 | `SG UMID result token len=32 plausibleFormat=true callbackCode=-1` | 读到的是 SG_NET ck（`preferredUmt`），非本地新生成 |
+| 关 hook 后 70102 | `x-umt == utdid`（`yvvbYhilDibDCTHqH1iHEKVn`，24B），`x-mini-wua=101B` | **`sg.token.getter.hook=false` 时 native 直接回显 UTDID**，22301 链不能独立产出网关认可的 token |
+
+**定性**：`initUmidAndGetToken` 独立生成路径证伪；`x-umt` 正式依赖 = SG_NET 服务端 ck（`preferredUmt` → 22302）。生产代码固定采纳该 ck，不保留关闭开关；该边界按「用 SG_NET 服务端作为正式依赖」关闭，不再投入独立生成。
 
 ## 5. 相关文件
 

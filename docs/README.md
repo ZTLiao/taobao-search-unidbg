@@ -10,6 +10,7 @@
 | [`algorithms/X_SGEXT.md`](algorithms/X_SGEXT.md) | 2 字节 XOR 编码、`body_key=(k0^0x12,k1^0x12)`、550B `_N_` 字段表、AVMP 坐标与 fidelity 补丁 |
 | [`algorithms/X_MINI_WUA.md`](algorithms/X_MINI_WUA.md) | 101B 短 wua 生成链、与 `data.riskControlInfo.wua` 的区别、261B 长 wua 边界 |
 | [`algorithms/X_UMT.md`](algorithms/X_UMT.md) | `preferredUmt`、22302 回调、SG_NET 服务端 ck 采纳链、独立 native token 边界 |
+| [`algorithms/FOUR_HEADERS_RESEARCH_JOURNEY.md`](algorithms/FOUR_HEADERS_RESEARCH_JOURNEY.md) | **四头算法排查全过程复盘**：时间线、假说—实验—证伪总表、正确摸索方法论、最终架构、复现清单 |
 
 ## 工程与设备
 

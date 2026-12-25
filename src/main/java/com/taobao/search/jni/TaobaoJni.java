@@ -674,7 +674,7 @@ public class TaobaoJni extends AbstractJni {
     public int getStaticIntField(BaseVM vm, DvmClass dvmClass, String signature) {
         switch (signature) {
             case "com/alibaba/wireless/security/mainplugin/SecurityGuardMainPlugin->sLoadVersion:I":
-                // SDK 内部加载版本号（对齐 6.8.261102 的 010102 分发码）
+                // SDK 内部加载版本号（对应 init 链 10102）
                 return 10102;
             case "android/os/Build$VERSION->SDK_INT:I":
                 return buildSdk;
@@ -1515,8 +1515,9 @@ public class TaobaoJni extends AbstractJni {
             String response = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
             log.info("[SG_NET] {} -> {} bytes={} responseLen={}",
                     url, code, body == null ? 0 : body.length, response.length());
-            if (url.contains("ynuf.aliapp.org") && !"false".equalsIgnoreCase(
-                    System.getProperty("sg.umid.adopt-ck", "true"))) {
+            if (url.contains("ynuf.aliapp.org")) {
+                // 生产链路固定采纳 SG_NET 服务端按本次模拟设备身份签发的 ck；
+                // 拒绝采纳会让 preferredUmt 与服务端会话脱节，属错误形态，不保留开关。
                 java.util.regex.Matcher ck = java.util.regex.Pattern
                         .compile("\"ck\"\\s*:\\s*\"([0-9a-fA-F]{32})\"").matcher(response);
                 if (ck.find()) {

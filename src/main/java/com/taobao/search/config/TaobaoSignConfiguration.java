@@ -11,10 +11,10 @@ import org.springframework.context.annotation.Configuration;
  * 淘宝 unidbg 签名环境配置。
  *
  * unidbg.enabled=true 时启用。真实模拟在 SecurityGuardEngine 中（懒加载单例）：
- *   - 加载 libsgmainso-6.8.261102.so（unicorn 后端，dynarmic 不兼容该 SO 的 AVMP 指令）
+ *   - 加载 libsgmainso-6.8.260901.so（unicorn 后端，dynarmic 不兼容该 SO 的 AVMP 指令）
  *   - JNI_OnLoad -> RegisterNatives(JNICLibrary.doCommandNative)
  *   - init 链 10102/10101/10103/10104 -> 签名 70102
- * 详细迭代过程见 docs/HOOK_GUIDE.md。
+ * 详细迭代过程见 docs/research/HOOK_GUIDE.md。
  */
 @Configuration
 public class TaobaoSignConfiguration {

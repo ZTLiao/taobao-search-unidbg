@@ -11,9 +11,9 @@ import org.springframework.web.bind.annotation.*;
 import java.util.*;
 
 /**
- * 纯客户端登录 API（供网页登录页调用）。
- * 短信/密码/二维码/人脸 token 均由 app 网关 + 私有签名直连；H5/UCC 只把
- * 官方页面的最终回跳交回服务端续接，不代理渲染网页。
+ * 短信登录 API（供网页登录页调用）。
+ * 只保留短信登录主链：prelogin → send-code → confirm → token.get → autologin/logout，
+ * 全程走 app 网关 + 私有四头签名；其余登录方式已移除。
  */
 @RestController
 @RequestMapping("/api/login")
@@ -46,12 +46,6 @@ public class LoginController {
     @PostMapping("/native-umid-probe")
     public Map<String, Object> nativeUmidProbe() {
         return ok(loginService.probeNativeUmid());
-    }
-
-    /** 本地 prog 出签自检；不发 MTOP/SMS。 */
-    @PostMapping("/prog-probe")
-    public synchronized Map<String, Object> progProbe() {
-        return ok(loginService.probeProgSign());
     }
 
     /** 本地 smssend 出签全输入自检；不发 MTOP/SMS。 */
@@ -195,88 +189,6 @@ public class LoginController {
         return ok(d);
     }
 
-    /** 密码登录：body {"loginId":"手机号或邮箱","password":"..."}，密码本机 RSA 加密后转发。 */
-    @PostMapping("/password")
-    public synchronized Map<String, Object> password(@RequestBody Map<String, Object> body) {
-        String loginId = firstNonEmpty(str(body, "loginId"), str(body, "phone"));
-        String password = str(body, "password");
-        if (loginId == null || loginId.trim().isEmpty()) return err("登录账号不能为空");
-        if (password == null || password.isEmpty()) return err("密码不能为空");
-        LoginService.LoginResult r = loginService.passwordLogin(loginId.trim(), password);
-        return ok(loginPayload(r, true));
-    }
-
-    /** 生成二维码；token 服务端保存，下一次 qr/start 会覆盖。 */
-    @PostMapping("/qr/start")
-    public synchronized Map<String, Object> qrStart() {
-        LoginService.LoginResult r = loginService.startQrLogin();
-        Map<String, Object> d = loginPayload(r, false);
-        d.put("qrCodeUrl", r.qrCodeUrl == null ? "" : r.qrCodeUrl);
-        d.put("qrCodeImgUrl", r.qrCodeImgUrl == null ? "" : r.qrCodeImgUrl);
-        d.put("pollMilliseconds", r.qrPollMs);
-        d.put("qrState", r.qrState == null ? "" : r.qrState);
-        return ok(d);
-    }
-
-    /** 单次轮询；前端按 pollMilliseconds 自行调度，服务端不阻塞。 */
-    @PostMapping("/qr/poll")
-    public synchronized Map<String, Object> qrPoll() {
-        LoginService.LoginResult r = loginService.pollQrLogin();
-        Map<String, Object> d = loginPayload(r, true);
-        d.put("qrState", r.qrState == null ? "" : r.qrState);
-        d.put("pollMilliseconds", r.qrPollMs);
-        return ok(d);
-    }
-
-    @PostMapping("/qr/cancel")
-    public synchronized Map<String, Object> qrCancel() {
-        loginService.cancelQrLogin();
-        Map<String, Object> d = new LinkedHashMap<String, Object>();
-        d.put("cancelled", true);
-        return ok(d);
-    }
-
-    /**
-     * 人脸第一步：取 loginToken/rpToken/scene。
-     * rpToken 必须由官方人脸 SDK 消费；服务端只负责前后两次 mtop。
-     */
-    @PostMapping("/face/start")
-    public synchronized Map<String, Object> faceStart() {
-        LoginService.LoginResult r = loginService.startFaceLogin();
-        Map<String, Object> d = loginPayload(r, false);
-        d.put("token", r.faceToken == null ? "" : r.faceToken);
-        d.put("rpToken", r.rpToken == null ? "" : r.rpToken);
-        d.put("scene", r.scene == null ? "" : r.scene);
-        return ok(d);
-    }
-
-    /** 人脸第二步：官方 SDK 成功回调后提交同一 loginToken。 */
-    @PostMapping("/face/confirm")
-    public synchronized Map<String, Object> faceConfirm(@RequestBody Map<String, Object> body) {
-        String token = str(body, "token");
-        String scene = str(body, "scene");
-        if (token == null || token.trim().isEmpty()) return err("人脸 loginToken 不能为空");
-        LoginService.LoginResult r = loginService.confirmFaceLogin(token.trim(), scene);
-        return ok(loginPayload(r, true));
-    }
-
-    /**
-     * H5/UCC 续接：粘贴官方页面最终回跳 URL（含 token/actionType），
-     * 或直接提交 actionType+token。对应 WebViewActivity → UnifySsoLogin.tokenLogin。
-     */
-    @PostMapping("/h5/continue")
-    public synchronized Map<String, Object> h5Continue(@RequestBody Map<String, Object> body) {
-        String url = str(body, "url");
-        String actionType = str(body, "actionType");
-        String token = str(body, "token");
-        String scene = str(body, "scene");
-        if (notEmpty(url) && url.length() > 16384) return err("回调 URL 过长");
-        LoginService.LoginResult r = loginService.continueH5(url, actionType, token, scene);
-        Map<String, Object> d = loginPayload(r, true);
-        d.put("actionType", r.actionType == null ? "" : r.actionType);
-        return ok(d);
-    }
-
     /** 用已保存的 autoLoginToken 恢复会话；失败不清本地凭据。 */
     @PostMapping("/autologin")
     public synchronized Map<String, Object> autologin() {
@@ -311,37 +223,6 @@ public class LoginController {
         if (r.logout != null) d.put("logout", diagnostic(r.logout));
         d.put("session", session.status());
         return ok(d);
-    }
-
-    /** 登录类接口的公共字段；不返回原始响应和 token 原文（人脸 token 单独加）。 */
-    private Map<String, Object> loginPayload(LoginService.LoginResult r, boolean includeSession) {
-        Map<String, Object> d = new LinkedHashMap<String, Object>();
-        d.put("success", r.success);
-        d.put("loggedIn", r.loggedIn);
-        d.put("sessionIncomplete", r.sessionIncomplete);
-        d.put("ret", r.ret);
-        d.put("businessCode", r.businessCode);
-        d.put("businessMessage", r.businessMessage);
-        d.put("actionType", r.actionType == null ? "" : r.actionType);
-        d.put("loginPostUrl", r.loginPostUrl == null ? "" : r.loginPostUrl);
-        d.put("h5Url", r.h5Url == null ? "" : r.h5Url);
-        d.put("transparent", r.transparent == null ? "" : r.transparent);
-        d.put("sessionVerified", false);
-        d.put("http", r.http);
-        d.put("signBackend", r.signBackend);
-        d.put("xUmtSource", r.xUmtSource);
-        d.put("cookieKeys", r.cookieKeys);
-        d.put("hint", hint(r));
-        d.put("diagnostics", LoginDiagnostics.result(r));
-        if (r.loggedIn) d.put("session", session.status());
-        if (!includeSession) d.put("rawResponseIncluded", false);
-        return d;
-    }
-
-    private static boolean notEmpty(String s) { return s != null && !s.trim().isEmpty(); }
-
-    private static String firstNonEmpty(String a, String b) {
-        return notEmpty(a) ? a : (notEmpty(b) ? b : null);
     }
 
     private static Map<String, Object> diagnostic(LoginService.LoginResult r) {

@@ -14,8 +14,8 @@ import java.util.Map;
  * 首次握手阶段 token 为空，此时 sign 用空 token 计算，网关会返回
  * FAIL_SYS_TOKEN_EXPIRED 并下发 token，客户端重算后带 Cookie 重试即通过。
  *
- * 这是 H5 网关的标准签名，能自动获取有效 token；它不是 app 私有 native x-sign
- * （后者由 libsgmain 生成，需真机 / unidbg 签名服务，见 RpcMtopSigner / UnidbgMtopSigner）。
+ * 仅供 MtopHttpClient 的 H5 协议/token 握手与 bootstrap 使用；
+ * 不是 SignerRouter 可路由的 App 签名后端（App 四头由 unidbg / rpc 提供）。
  */
 @Component
 public class H5MtopSigner implements MtopSigner {

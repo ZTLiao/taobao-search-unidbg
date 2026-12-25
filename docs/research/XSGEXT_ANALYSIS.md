@@ -6854,3 +6854,10 @@ b 0x1a7374  ; mov x8, x6; mov x6,#0; mov x7,#0; svc #0
   - 真机 `cmp-real-sgext.bin`(736B)、`iso-r0.bin`(783B)、`iso-r2.bin`(790B) 与引擎 550B 字段补丁产物(702B)：仅 `1e6e@417~449`，无 `6b58` ⇒ 这是同一条「长字段表」路径，应作为当前主对照基准。
 - 旧口径下 `6b58@108` 与 `7cseg=26 / 12_07=false` 均为错误解码导致的噪声统计；此前 `compare_6b58_groups.py` / `analyze_6b58_semantics.py` 的分组结论须按新口径复核后使用。
 - 同场次只读对照尝试（`tools/run_real_same_session_ntable.py` + `tools/frida/sgext_ntable_readonly.js` 扩展 rw 范围）：`sign70102` 成功产出 956B x-sgext，但 `_N_` 字段列表在签名后已从 Scudo 堆释放，内存扫描未命中；确认该 550B 表是瞬时缓冲，只能在 append 瞬间 hook 抓取。
+
+## 续九十九：2026-12-25 当前解码口径复核与真机基准文件缺失
+
+- 用修正后的 `tools/sgext_codec.py` 解码当前纯服务端产物 `target/pure-server-sign-sim.json` 的 `x-sgext`：raw **704B**、`count=0x14`、`pre12=c64ff695c17a27016ab9b7ee`、body 673B、5 条 `1e 6e <type> <id> 7c` 记录。
+- 五条记录（body 内偏移/长度）：`12/07` off=419 len=152；`10/00` off=571 len=16；`11/08` off=587 len=20；`10/03` off=607 len=20；`10/05` off=627 len=46。
+- `12/07` 带帧 152B，结构：`1e6e1207 7c01 7c00416e 1205 0e017c0040 6e 1208 101713171b17 ...`，尾部 6B nonce（`12 6b 40 09` 附近收束）。与续九十八记录的真机子序列 `14 08 / 11 01 / 12 17 / 13 17 / 10 17` 相比，引擎首子块为 `12 05` / `12 08 ... 10 17 13 17 1b 17`，符合“剩余差异全部落在 `12/07` 子行为序列 + nonce”的结论。
+- **工具/数据状态说明**：本轮 `mvn clean`/重建后 `target/` 仅余构建产物，续九十六~九十八依赖的 `target/iso-real-sgext.bin`、`cmp-real-sgext.bin`、`sgext-6b58-capture.json` 等真机基准与 `SgSgext*Probe` 源文件已不在工作区。继续追 `12/07` 子 TLV 需要：① 真机重新抓一份同场 `x-sgext`（既有 Frida 采集脚本已随 target 清理，需重写只读采集脚本）；② 用本仓库 `sgext_codec.py` 解码后逐子块对齐引擎产物。

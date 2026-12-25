@@ -94,7 +94,7 @@ public class SecurityGuardEngine {
      * 与真机不同）。在 70102 的 UVM store8 handler 处把 vreg3 的 12 个字节从 UNIDBG_PREMID
      * 改为 REAL_PREMID，使最终 x-sgext 的 pre12 = c64ff695c17a27016ab9b7ee（真机值），
      * 且 x-sign 摘要随 x-sgext 同源自洽。
-     * -Dsg.sgext.premid=unidbg 可关闭（用于复现旧 PROG 资产）。
+     * 这三项补丁（premid / count / 550B 字段表）是生产链路的固定组成部分，无开关。
      */
     private volatile boolean sgextFidelityInstalled = false;
     private final boolean[] sgextSigning = {false};
@@ -144,14 +144,15 @@ public class SecurityGuardEngine {
         // JNA 已在 pom 中统一为 5.10.0（自带 darwin-aarch64 原生库），
         // 不再需要 jna_silicon/NativeLoader 预引导（其解压的 4.5.2 原生库会因版本不符被 JNA 5.10 拒绝）。
 
-        // 看雪 293456：固定熵时用确定性 syscall handler（getrandom/clock_gettime）。
-        // 默认仍是原生 AndroidEmulatorBuilder，行为不变。
+        // 固定使用 DeterministicARM64SyscallHandler 驱动的 emulator：后台采集线程所需的
+        // syscall 兼容修复（mincore / AF_NETLINK / prctl / fstatat / tkill）是正确链路的
+        // 固定组成部分，不再依赖开关或确定性模式才生效。
+        // -Dsg.fixed.random.seed 只控制 getrandom / 时钟是否固定为确定性流。
         String fixedSeed = System.getProperty("sg.fixed.random.seed",
                 System.getenv("TAOBAO_RANDOM_SEED"));
         boolean deterministic = fixedSeed != null && !fixedSeed.isEmpty();
-        AndroidEmulatorBuilder builder = deterministic
-                ? com.github.unidbg.linux.android.DeterministicEmulatorBuilder.for64Bit()
-                : AndroidEmulatorBuilder.for64Bit();
+        AndroidEmulatorBuilder builder =
+                com.github.unidbg.linux.android.DeterministicEmulatorBuilder.for64Bit();
         builder.setProcessName(pkg);
         emulator = builder.build();
         if (deterministic && Boolean.getBoolean("sg.trace.syscall")) {
@@ -261,6 +262,9 @@ public class SecurityGuardEngine {
         DalvikModule dm = vm.loadLibrary(new File(soPath), true);
         module = dm.getModule();
         hookLiblogAssert();
+        // sgext 补丁必须在任何 SG 命令（含 10101 初始化）之前安装：
+        // _N_ 字段表可能在初始化阶段就被构造并缓存，装晚了会漏替换成 183B 静态模板。
+        installSgextFidelityHooks();
         dm.callJNI_OnLoad(emulator);
         hookNativeTokenGetter();
         utNativeTable = UtNativeTableBuilder.attach(emulator, module);
@@ -718,28 +722,15 @@ public class SecurityGuardEngine {
                     DvmInteger.valueOf(vm, 0), DvmInteger.valueOf(vm, 1)));
         }
         initialized = true; // 仅表示命令链完成，不表示异步设备/网络采集缓存已就绪。
-        installSgextFidelityHooks();
     }
 
-    /** 安装 x-sgext pre12 / count 真机同构补丁；只在 70102 sign 窗口内生效。 */
+    /** 安装 x-sgext pre12 / count / 550B 字段表真机同构补丁；只在 70102 sign 窗口内生效。 */
     private synchronized void installSgextFidelityHooks() {
         if (sgextFidelityInstalled) return;
-        String premidMode = System.getProperty("sg.sgext.premid", "real");
-        String countStr = System.getProperty("sg.sgext.count", "");
-        boolean patchPremid = !"unidbg".equalsIgnoreCase(premidMode);
-        boolean fieldsEnabled = Boolean.getBoolean("sg.sgext.fields");
-        int forceCount = 0;
-        if (countStr != null && !countStr.trim().isEmpty()) {
-            try { forceCount = (int) Long.decode(countStr.trim()).longValue(); }
-            catch (NumberFormatException ignored) { }
-        }
-        if (!patchPremid && forceCount == 0 && !fieldsEnabled) {
-            sgextFidelityInstalled = true;
-            return;
-        }
+        final int forceCount = 0x14;
         final long base = module.base;
         Backend backend = emulator.getBackend();
-        if (patchPremid) {
+        {
             // delta = REAL_PREMID XOR UNIDBG_PREMID
             //       = c64ff695c17a27016ab9b7ee ^ 9969213d9969213d6a5f67e2
             //       = 5f26d7a85813063c00e6d00c
@@ -768,7 +759,7 @@ public class SecurityGuardEngine {
             };
             backend.hook_add_new(premidHook, base + 0x18e05cL, base + 0x18e060L, "sgext-premid-real");
         }
-        if (forceCount > 0) {
+        {
             final long target = forceCount;
             CodeHook countHook = new CodeHook() {
                 @Override public void hook(Backend b, long address, int size, Object user) {
@@ -786,7 +777,7 @@ public class SecurityGuardEngine {
             };
             backend.hook_add_new(countHook, base + 0x180ec0L, base + 0x180ec4L, "sgext-count");
         }
-        if (fieldsEnabled) {
+        {
             // 续八十五~续八十九：真机 _N_ 表字段列表为 550B/23 字段，unidbg 静态模板仅 183B/8 字段。
             // 在 SG_BufferAppend(so+0x14dc40) 入口替换该静态模板，使下游 XOR/base64 承载真机量级 TLV。
             try {
@@ -822,9 +813,7 @@ public class SecurityGuardEngine {
             }
         }
         sgextFidelityInstalled = true;
-        log.info("x-sgext 真机同构补丁就绪 premid={} count={} fields={}", premidMode,
-                forceCount > 0 ? String.format("0x%02x", forceCount) : "native",
-                fieldsEnabled ? String.format("%d/%d", sgextFieldPatchCnt[0], 550) : "native");
+        log.info("x-sgext 真机同构补丁就绪 premid=real count=0x14 fields=550B");
     }
 
     private static long memU64(Backend b, long addr) {
@@ -839,6 +828,12 @@ public class SecurityGuardEngine {
         for (int i = 0; i < 8; i++) out[i] = (byte) (v >>> (8 * i));
         return out;
     }
+
+    /** 诊断探针只读访问：供 AVMP dump 探针挂钩模块代码与读取 guest 内存。 */
+    public AndroidEmulator emulator() { return emulator; }
+
+    /** 诊断探针只读访问：SG SO 模块（base/size）。 */
+    public Module module() { return module; }
 
     public Map<String, Object> sgextFidelityStatus() {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -919,10 +914,9 @@ public class SecurityGuardEngine {
         try {
             // C0060.m207 在同一把锁下先设置 bizId，再执行 70102。
             doCommand(70103, new ArrayObject(DvmInteger.valueOf(vm, 0)));
-            // 真机 native 70102 的 arg2 在 JNI dump 中显示为空串；JUnit 侧默认仍用 false，
-            // 该开关仅用于 A/B 验证 JNI 表示差异是否影响 native 采集态。
-            DvmObject<?> useWuaArg = Boolean.getBoolean("sg.sign.use-wua-empty")
-                    ? new StringObject(vm, "") : DvmBoolean.valueOf(vm, false);
+            // 70102 arg2 必须是 DvmBoolean(false)：真机 dump 显示的空串形态经 A/B 实测会在
+            // unidbg 内触发 native BackendException，不属于可用链路。
+            DvmObject<?> useWuaArg = DvmBoolean.valueOf(vm, false);
             ret = doCommand(70102, new ArrayObject(
                 new StringObject(vm, appKey),          // 0 appkey
                 new StringObject(vm, payload),         // 1 data(INPUT)
@@ -1221,101 +1215,6 @@ public class SecurityGuardEngine {
             log.warn("unifiedFactors 调用失败: {}", t.toString());
             return new LinkedHashMap<>();
         }
-    }
-
-    /** 直接向 SG 注入传感器事件（70603），绕过未被调用的 Java SensorManager 回调。 */
-    public synchronized void feedSensorData(int count) {
-        ensureInitialized();
-        try {
-            DvmClass wrapper = vm.resolveClass(
-                    "com/alibaba/wireless/security/middletierplugin/open/sensor/SensorEventWrapper");
-            DvmObject<?>[] arr = new DvmObject<?>[count];
-            for (int i = 0; i < count; i++) {
-                java.util.HashMap<String, Object> m = new java.util.HashMap<>();
-                // 看雪 293456：固定熵时用固定时钟，避免 sensor 事件时间污染 native PRNG。
-                String fixedNs = System.getProperty("sg.fixed.time.ns", System.getenv("TAOBAO_WALL_TIME_NS"));
-                long sensorTs = (fixedNs != null && !fixedNs.isEmpty())
-                        ? Long.parseLong(fixedNs) : System.nanoTime();
-                m.put("timestamp", sensorTs);
-                m.put("accuracy", 3);
-                m.put("sensorType", 1);
-                arr[i] = wrapper.newObject(m);
-            }
-            doCommand(70603, new ArrayObject(
-                    DvmInteger.valueOf(vm, count), new ArrayObject(arr)));
-        } catch (Throwable t) {
-            log.warn("70603 传感器注入失败: {}", t.toString());
-        }
-    }
-
-    public synchronized String amdcSign(String input, String appKey, String authCode) {
-        ensureInitialized();
-        try {
-            java.util.LinkedHashMap<String, Object> map = new java.util.LinkedHashMap<String, Object>();
-            map.put("INPUT", input);
-            DvmObject<?> mapObj = vm.resolveClass("java/util/HashMap").newObject(map);
-            DvmObject<?> ret = doCommand(10401, new ArrayObject(
-                    mapObj,
-                    new StringObject(vm, nz(appKey)),
-                    DvmInteger.valueOf(vm, 3),            // requestType=3 HMAC-SHA1
-                    new StringObject(vm, nz(authCode)),
-                    DvmBoolean.valueOf(vm, true)));
-            return ret == null || ret.getValue() == null ? "" : String.valueOf(ret.getValue());
-        } catch (Throwable t) {
-            log.warn("SG AMDC 10401 签名异常: {}", t.getMessage());
-            return "";
-        }
-    }
-
-    /** 补环境：按 key 写入 SG dynamic store（10503 type=8），用于行为字段对齐。 */
-    public synchronized void putUtFactor(String key, String value) {
-        ensureInitialized();
-        DvmObject<?> ret = doCommand(10503, new ArrayObject(
-                DvmInteger.valueOf(vm, 8),
-                new StringObject(vm, nz(key)),
-                new com.github.unidbg.linux.android.dvm.array.ByteArray(
-                        vm, nz(value).getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                DvmInteger.valueOf(vm, 0)));
-        log.info("10503 put {} len={} ret={}", key, value == null ? 0 : value.length(),
-                ret == null ? "null" : ret.getValue());
-    }
-
-    /** 复刻 UserTrackUFWrapper：把上一次四头写入 SG 的 ut-uf-factors（10503 type=8）。 */
-    public synchronized void putUtFactors(String value) {
-        ensureInitialized();
-        DvmObject<?> ret = doCommand(10503, new ArrayObject(
-                DvmInteger.valueOf(vm, 8),
-                new StringObject(vm, "ut-uf-factors"),
-                new com.github.unidbg.linux.android.dvm.array.ByteArray(
-                        vm, nz(value).getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                DvmInteger.valueOf(vm, 0)));
-        log.info("10503 put ut-uf-factors len={} ret={}", value == null ? 0 : value.length(),
-                ret == null ? "null" : ret.getValue());
-    }
-
-    /** AMDC secData 加密：doCommand(10601, [op=1(enc)/2(dec), alg=16, 1, appKey, data, authCode])。 */
-    public synchronized String amdcCrypt(int op, String appKey, String data, String authCode) {
-        ensureInitialized();
-        try {
-            com.github.unidbg.linux.android.dvm.array.ArrayObject args =
-                    new com.github.unidbg.linux.android.dvm.array.ArrayObject(
-                            DvmInteger.valueOf(vm, op),
-                            DvmInteger.valueOf(vm, 16),
-                            DvmInteger.valueOf(vm, 1),
-                            new StringObject(vm, nz(appKey)),
-                            new com.github.unidbg.linux.android.dvm.array.ByteArray(vm, data.getBytes("UTF-8")),
-                            new StringObject(vm, nz(authCode)));
-            DvmObject<?> ret = doCommand(10601, args);
-            return ret == null || ret.getValue() == null ? "" : String.valueOf(ret.getValue());
-        } catch (Throwable t) {
-            log.warn("SG AMDC 10601 crypt 异常: {}", t.getMessage());
-            return "";
-        }
-    }
-
-    /** 兼容旧探针：无 appKey 时按空串处理。生产请调用三参数版本。 */
-    public synchronized String getWua(String timestamp, int env) {
-        return getWua(timestamp, "", env);
     }
 
     private static String nz(String s) { return s == null ? "" : s; }

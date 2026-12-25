@@ -33,8 +33,12 @@ def h3enc(v):
     return urllib.parse.quote(str(v), safe="-._~")
 
 
-def start_local_udp_relay(relay_host, relay_port):
-    """把 XQUIC 的 UDP 包从 127.0.0.1 转发到外部 UDP 中继（如真机出口）。"""
+def start_local_udp_relay(relay_host, relay_port, bind_ip=""):
+    """把 XQUIC 的 UDP 包从 127.0.0.1 转发到外部 UDP 中继（如真机出口）。
+
+    bind_ip 非空时把上游 socket 绑定到本机指定网卡 IP，强制从该网卡出包
+    （例如双网卡/双 WiFi 时指定 WLAN IP，走新 WiFi 出口）。
+    """
     upstream = (relay_host, relay_port)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("127.0.0.1", 0))
@@ -54,6 +58,8 @@ def start_local_udp_relay(relay_host, relay_port):
                 if src not in clients:
                     fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                     # 不能绑定 127.0.0.1，否则 Windows 无法发往外部中继地址
+                    if bind_ip:
+                        fwd.bind((bind_ip, 0))
                     clients[src] = fwd
                     threading.Thread(target=reply_loop, args=(fwd, src), daemon=True).start()
                 clients[src].sendto(data, upstream)
@@ -264,6 +270,10 @@ def main():
     exe_args = [EXE, "--conf", "mtop-request.conf"]
     socks5 = os.environ.get("MTOP_SOCKS5", "")
     relay = os.environ.get("MTOP_RELAY", "")
+    bind_ip = os.environ.get("MTOP_BIND_IP", "")
+    # 仅指定本机出网卡时，默认建立到网关的本地 UDP 转发（不经任何真机）
+    if bind_ip and not socks5 and not relay:
+        relay = "203.119.213.143:443"
     relay_socks = relay_stop = None
     if socks5:
         sh, sp = socks5.rsplit(":", 1)
@@ -271,9 +281,10 @@ def main():
         exe_args += ["--ip", "127.0.0.1", "--port", str(lport)]
     elif relay:
         rh, rp = relay.rsplit(":", 1)
-        relay_socks, lport, relay_stop = start_local_udp_relay(rh, int(rp))
+        relay_socks, lport, relay_stop = start_local_udp_relay(rh, int(rp), bind_ip)
         exe_args += ["--ip", "127.0.0.1", "--port", str(lport)]
-        print("[PURE] udp relay 127.0.0.1:%d -> %s" % (lport, relay), flush=True)
+        print("[PURE] udp relay 127.0.0.1:%d -> %s (bind=%s)" % (
+            lport, relay, bind_ip or "auto"), flush=True)
     pr = subprocess.run(exe_args, cwd=os.path.join(ROOT, OUTDIR),
                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
     if relay_stop is not None:

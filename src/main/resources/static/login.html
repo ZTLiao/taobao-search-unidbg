@@ -23,7 +23,7 @@
                   padding:2px 8px;border-radius:10px}
   label{display:block;font-size:12px;color:var(--sub);margin:12px 0 6px}
   .row{display:flex;gap:8px}
-  input[type=text],input[type=tel],input[type=password]{flex:1;min-width:0;height:44px;border:1px solid var(--line);
+  input[type=text],input[type=tel]{flex:1;min-width:0;height:44px;border:1px solid var(--line);
        border-radius:8px;padding:0 12px;font-size:15px;outline:none;background:#fafafa}
   input:focus{border-color:var(--orange);background:#fff}
   button{height:44px;border:none;border-radius:8px;background:var(--orange);color:#fff;
@@ -41,7 +41,6 @@
   .hint{font-size:11px;color:var(--sub);margin-top:10px;line-height:1.6}
   .step-num{display:inline-flex;width:20px;height:20px;background:var(--orange);color:#fff;
             border-radius:50%;align-items:center;justify-content:center;font-size:12px}
-  .divider{height:1px;background:var(--line);margin:18px 0}
   .upload{border:2px dashed #ddd;border-radius:10px;padding:22px;text-align:center;
           color:var(--sub);font-size:13px;cursor:pointer;transition:.2s}
   .upload:hover{border-color:var(--orange);color:var(--orange)}
@@ -55,17 +54,6 @@
   .spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.4);
         border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
   @keyframes sp{to{transform:rotate(360deg)}}
-  .tabs{display:flex;gap:6px;margin-bottom:14px}
-  .tabs button{flex:1;height:36px;background:#f7f7f7;color:#555;font-size:12px}
-  .tabs button.on{background:var(--orange);color:#fff}
-  .altBox{display:none}
-  .altBox.on{display:block}
-  .qr{text-align:center;margin-top:12px}
-  .qr img{width:200px;height:200px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fff}
-  .mono{font-family:ui-monospace,Consolas,monospace;font-size:11px;word-break:break-all;
-        background:#f7f7f7;border-radius:6px;padding:8px;max-height:90px;overflow:auto}
-  textarea{width:100%;min-height:72px;border:1px solid var(--line);border-radius:8px;
-           padding:8px 10px;font-size:12px;font-family:ui-monospace,Consolas,monospace;outline:none}
   .pill{display:inline-block;font-size:11px;padding:3px 9px;border-radius:10px;margin-right:6px}
   .pill.on{background:#eafbea;color:#0a7a0a}
   .pill.off{background:#f2f2f2;color:#999}
@@ -75,7 +63,7 @@
 <body>
 <div class="top">
   <h1>淘宝 · 登录搜图</h1>
-  <p>纯客户端协议 · 手机号登录 · 拍立淘以图搜图</p>
+  <p>纯客户端协议 · 手机号短信登录 · 拍立淘以图搜图</p>
 </div>
 
 <div class="wrap">
@@ -116,59 +104,6 @@
     <div class="hint">验证码请本人接收后填写。仅在远端确认会话有效后自动搜图；未确认时保留已选图片。</div>
   </div>
 
-  <!-- 其他登录方式 -->
-  <div class="card">
-    <h2><span class="step-num">1+</span> 其他登录方式 <span class="badge">密码 / 扫码 / 人脸 / H5</span></h2>
-    <div class="tabs">
-      <button class="on" onclick="switchAlt('pwd')" id="tabPwd">密码</button>
-      <button onclick="switchAlt('qr')" id="tabQr">扫码</button>
-      <button onclick="switchAlt('face')" id="tabFace">人脸</button>
-      <button onclick="switchAlt('h5')" id="tabH5">H5/UCC</button>
-    </div>
-
-    <div class="altBox on" id="boxPwd">
-      <label>淘宝账号（手机号或邮箱）</label>
-      <input type="text" id="pwdLoginId" placeholder="手机号 / 邮箱">
-      <label>密码（仅本机 RSA 加密后转发）</label>
-      <div class="row">
-        <input type="password" id="pwdValue" placeholder="登录密码" autocomplete="off">
-        <button id="btnPwd" onclick="doPassword()">登录</button>
-      </div>
-      <div class="hint">密码不会落盘；加密公钥取自 App 内置 RSAKey，由淘宝网关解密校验。</div>
-    </div>
-
-    <div class="altBox" id="boxQr">
-      <button class="btn-block ghost" id="btnQrStart" onclick="startQr()">生成登录二维码</button>
-      <div class="qr"><img id="qrImg" alt="登录二维码" style="display:none"><div id="qrTip" class="hint"></div></div>
-      <button class="btn-block ghost" id="btnQrCancel" onclick="cancelQr()" style="display:none">停止轮询</button>
-      <div class="hint">用已登录的淘宝 App 扫码并确认。轮询由本页按网关间隔发起，服务端不阻塞。</div>
-    </div>
-
-    <div class="altBox" id="boxFace">
-      <button class="btn-block ghost" onclick="startFace()">获取人脸验证 token</button>
-      <div id="faceInfo" style="display:none;margin-top:10px">
-        <label>rpToken（交给官方人脸 SDK 消费）</label>
-        <div class="mono" id="faceRp"></div>
-        <label>loginToken / scene（验证成功后回来提交）</label>
-        <input type="text" id="faceToken" placeholder="loginToken">
-        <input type="text" id="faceScene" placeholder="scene" style="margin-top:6px">
-        <button class="btn-block" onclick="confirmFace()">已完成人脸，继续登录</button>
-      </div>
-      <div class="hint">活体采集仍由淘宝/支付宝官方 SDK 完成；本服务只取 token 并提交结果。没有 SDK 时可在官方 App 的同场景验证后回填。</div>
-    </div>
-
-    <div class="altBox" id="boxH5">
-      <label>官方验证页（若本次响应给出）</label>
-      <div id="h5Links" class="hint">暂无后续链接。短信/密码/扫码/人脸返回 H5/UCC 分支时会显示。</div>
-      <label>验证完成后的回跳 URL</label>
-      <textarea id="h5Callback" placeholder="粘贴 com.ali.user.sdk.webview.result?...&token=...&actionType=testAccountSso 或 https://... 完整地址"></textarea>
-      <button class="btn-block" onclick="continueH5()">提交回调并继续登录</button>
-      <div class="hint">官方 H5 最后常跳到 com.ali.user.sdk.webview.result（浏览器可能显示打不开），地址栏整段复制回来即可。服务端按 actionType=testAccountSso / unityTrustLogin 调 unifyssotokenlogin。</div>
-    </div>
-
-    <div id="altStatus" class="status"></div>
-  </div>
-
   <!-- 搜图卡 -->
   <div class="card">
     <h2><span class="step-num">2</span> 以图搜图 <span class="badge" id="imageMode">正在检查图搜服务</span></h2>
@@ -180,8 +115,7 @@
     <input type="text" id="imgUrl" placeholder="或粘贴图片 URL（可选）" style="width:100%;height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;margin-top:10px;font-size:13px">
     <button class="btn-block" id="btnSearch" onclick="doSearch()" disabled>开始搜图</button>
     <div id="searchStatus" class="status"></div>
-    <div class="hint" id="searchHint">原生拍立淘需要 App 登录态；未登录会返回 <code>LOGIN_REQUIRED</code>。
-      <button class="ghost" style="height:30px;margin-left:6px" onclick="switchAlt('qr');document.getElementById('boxQr').scrollIntoView({behavior:'smooth'})">先用扫码登录</button></div>
+    <div class="hint" id="searchHint">原生拍立淘需要 App 登录态；未登录会返回 <code>LOGIN_REQUIRED</code>。</div>
     <div class="results" id="results"></div>
     <button class="btn-block ghost" id="btnMore" onclick="doSearch(searchPage+1)" style="display:none">下一页</button>
   </div>
@@ -214,13 +148,6 @@ async function api(path, opts){
 function esc(s){
   return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-function switchAlt(name){
-  for(const n of ['pwd','qr','face','h5']){
-    $('box'+n[0].toUpperCase()+n.slice(1)).className='altBox'+(n===name?' on':'');
-    $('tab'+n[0].toUpperCase()+n.slice(1)).className=(n===name?'on':'');
-  }
-  hide('altStatus');
-}
 function urlLink(url,label){
   if(!url) return '';
   const safe=/^https:\/\//i.test(url) || /^(taobao:|alipay:|com\.ali\.)/i.test(url);
@@ -228,24 +155,6 @@ function urlLink(url,label){
   return safe
     ? '<a href="'+esc(url)+'" target="_blank" rel="noopener">'+text+'</a>'
     : '<code>'+esc(url)+'</code>';
-}
-function showH5(d){
-  const links=[];
-  if(d.loginPostUrl) links.push(urlLink(d.loginPostUrl,'打开登录后续页'));
-  if(d.h5Url) links.push(urlLink(d.h5Url,'打开 H5 验证页'));
-  if(links.length){
-    $('h5Links').innerHTML=links.join(' · ')+'<br><span style="color:var(--sub)">完成后把最终回跳 URL 粘到下方。</span>';
-    switchAlt('h5');
-  }
-}
-function altOutcome(d){
-  if(d.loginPostUrl||d.h5Url) showH5(d);
-  const typ=verifiedLogin(d)?'ok':(String(d.ret||'').includes('ILEGEL_SIGN')?'err':'warn');
-  show('altStatus','<b>ret：</b><code>'+esc(d.ret||'无')+'</code><br><b>登录：</b>'
-    +loginLabel(d)+(d.actionType?' · 动作='+esc(d.actionType):'')
-    +'<br><b>提示：</b>'+esc(d.hint||''),typ);
-  refreshStatus();
-  continueToSearch(d);
 }
 
 function continueToSearch(d){
@@ -340,113 +249,9 @@ async function doLogin(){
        +(d.cookieKeys&&d.cookieKeys.length?' · Cookie: '+esc(d.cookieKeys.join(', ')):'')
       +'<br><b>提示：</b>'+esc(d.hint||'')+extra,typ);
     await refreshStatus();
-    if(d.loginPostUrl||d.h5Url) showH5(d);
     continueToSearch(d);
   }catch(e){ show('loginStatus','请求失败：'+e.message,'err'); }
   finally{ btn.disabled=false; btn.textContent='登录'; }
-}
-
-async function doPassword(){
-  const loginId=$('pwdLoginId').value.trim(), password=$('pwdValue').value;
-  if(!loginId){ show('altStatus','请输入淘宝账号','err'); return; }
-  if(!password){ show('altStatus','请输入密码','err'); return; }
-  const btn=$('btnPwd'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>';
-  hide('altStatus');
-  try{
-    const r=await api('/api/login/password',{method:'POST',body:JSON.stringify({loginId,password})});
-    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
-    $('pwdValue').value='';
-    altOutcome(r.data||{});
-  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
-  finally{ btn.disabled=false; btn.textContent='登录'; }
-}
-
-let qrTimer=null;
-async function startQr(){
-  if(qrTimer){ clearTimeout(qrTimer); qrTimer=null; }
-  const btn=$('btnQrStart'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>生成中';
-  hide('altStatus'); $('qrImg').style.display='none'; $('qrTip').textContent='';
-  try{
-    const r=await api('/api/login/qr/start',{method:'POST'});
-    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
-    const d=r.data||{};
-    if(!d.success){ altOutcome(d); return; }
-    if(d.qrCodeImgUrl){
-      $('qrImg').src=d.qrCodeImgUrl; $('qrImg').style.display='inline-block';
-      $('qrTip').innerHTML='等待扫码…'+(d.qrCodeUrl?'<br>'+urlLink(d.qrCodeUrl,'短链'):'');
-    }else{
-      $('qrTip').innerHTML='网关未下发图片'+(d.qrCodeUrl?'，可打开短链：'+urlLink(d.qrCodeUrl):'');
-    }
-    $('btnQrCancel').style.display='block';
-    scheduleQr(d.pollMilliseconds||2000);
-  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
-  finally{ btn.disabled=false; btn.textContent='重新生成二维码'; }
-}
-function scheduleQr(ms){
-  if(qrTimer) clearTimeout(qrTimer);
-  qrTimer=setTimeout(pollQr, Math.max(2000, Math.min(5000, ms||2000)));
-}
-async function pollQr(){
-  qrTimer=null;
-  try{
-    const r=await api('/api/login/qr/poll',{method:'POST'});
-    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
-    const d=r.data||{};
-    const state=d.qrState||'';
-    if(state==='WAITING'){ $('qrTip').textContent='等待扫码…'; scheduleQr(d.pollMilliseconds); return; }
-    if(state==='SCANNED'){ $('qrTip').textContent='已扫码，等待手机确认…'; scheduleQr(d.pollMilliseconds); return; }
-    $('btnQrCancel').style.display='none';
-    if(state==='SUCCESS'){ $('qrTip').textContent='扫码结果：'+loginLabel(d); }
-    else if(state==='H5'){ $('qrTip').textContent='需要 H5/UCC 后续验证'; }
-    else { $('qrTip').textContent='二维码流程结束：'+(d.businessMessage||state); }
-    altOutcome(d);
-  }catch(e){
-    // 自动化会短暂重启浏览器 NetworkService，单次 fetch 失败不应终止二维码。
-    show('altStatus','轮询暂时失败，自动重试：'+esc(e.message),'warn');
-    scheduleQr(2500);
-  }
-}
-async function cancelQr(){
-  if(qrTimer){ clearTimeout(qrTimer); qrTimer=null; }
-  $('btnQrCancel').style.display='none';
-  $('qrTip').textContent='已停止轮询';
-  try{ await api('/api/login/qr/cancel',{method:'POST'}); }catch(e){}
-}
-
-async function startFace(){
-  hide('altStatus'); $('faceInfo').style.display='none';
-  try{
-    const r=await api('/api/login/face/start',{method:'POST'});
-    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
-    const d=r.data||{};
-    if(!d.success){ altOutcome(d); return; }
-    $('faceRp').textContent=d.rpToken||'(空)';
-    $('faceToken').value=d.token||'';
-    $('faceScene').value=d.scene||'';
-    $('faceInfo').style.display='block';
-    show('altStatus','已取得人脸 token。把 rpToken 交给官方 SDK 完成活体验证后再提交。','info');
-  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
-}
-async function confirmFace(){
-  const token=$('faceToken').value.trim(), scene=$('faceScene').value.trim();
-  if(!token){ show('altStatus','loginToken 为空','err'); return; }
-  hide('altStatus');
-  try{
-    const r=await api('/api/login/face/confirm',{method:'POST',body:JSON.stringify({token,scene})});
-    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
-    altOutcome(r.data||{});
-  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
-}
-
-async function continueH5(){
-  const url=$('h5Callback').value.trim();
-  if(!url){ show('altStatus','请粘贴回调 URL','err'); return; }
-  hide('altStatus');
-  try{
-    const r=await api('/api/login/h5/continue',{method:'POST',body:JSON.stringify({url})});
-    if(!r.ok){ show('altStatus',esc(r.error),'err'); return; }
-    altOutcome(r.data||{});
-  }catch(e){ show('altStatus','请求失败：'+esc(e.message),'err'); }
 }
 
 async function injectCookie(){

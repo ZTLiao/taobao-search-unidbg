@@ -12,8 +12,8 @@ import java.util.Map;
  * （解码后为 c8 66 c8 66 / 86 6c 8c 86 这类重复字节），x-umt 为全零 24 位。
  * 这类签名发给 acs.m.taobao.com 必被判 FAIL_SYS_ILEGEL_SIGN。
  *
- * 历史上 SignerRouter 在 search.sign-fallback=true 时静默降级 mock，
- * 让"垃圾签名"看起来像可用签名进入请求，掩盖了真实根因。本类把检测显式化：
+ * 历史上 SignerRouter 曾静默降级 mock，让"垃圾签名"看起来像可用签名进入请求，
+ * 掩盖了真实根因；现已移除 mock 与降级路径，本类把检测显式化并直接拦截：
  *   - isGarbageSign() : 识别周期填充垃圾 x-sign
  *   - isZeroUmt()     : 识别全零 x-umt
  *   - check()         : 给出结论 + 可直接展示给调用方的提示

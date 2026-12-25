@@ -9,7 +9,7 @@ public class ImageSearchRequest {
     private String imageUrl;      // 已上传图片的 URL（走 searchimg 参数 + region 路径）
     private String imagePath;     // 服务端本地路径
     private String region;        // 框选区域 "l,r,t,b"，默认全图
-    private String signBackend;   // h5 / rpc / unidbg / mock
+    private String signBackend;   // unidbg / rpc
     private boolean human = true;
     private int quality = 70;     // JPEG 压缩质量，对应 BitmapUtil.encodeBitmap(bmp, JPEG, 70)
 

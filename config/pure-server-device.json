@@ -1,10 +1,10 @@
 {
   "generatedAt": "2026-12-03T17:20:25+08:00",
-  "utdid": "CPTiYb4/qxN1lDStCpzOyL76",
-  "deviceId": "yQUMk-OJ1FGid8JvVHg8x7AJ4DUXCthOs3W89ilxxlTs",
-  "umt": "7W43rRQZIrKf6yHuRFrBkDA09aMis24s",
-  "umidToken": "7W43rRQZIrKf6yHuRFrBkDA09aMis24s",
-  "apdId": "h37oLwP8JTC4gqiMwxTY40M/aau5QcD6J9YLe3ZN/jgmcpnhUIcv0ggRsnSVlKRN",
+  "utdid": "z+5AfYehtlA7Ofpsku4c9x9E",
+  "deviceId": "ZCkULFmCu83iE6TLXLO-vADuXk1hK2GtAYtcQUDrOFBd",
+  "umt": "JprKIFgtUXS7wAxh7C6o4gUTOTJlAwDR",
+  "umidToken": "JprKIFgtUXS7wAxh7C6o4gUTOTJlAwDR",
+  "apdId": "DhPkp8tGfebA2gNmKxJ8Cl3W39YtA3VoY32pJokdbnym2DMbiFXaqNTQi/pkFCIn",
   "appKey": "21646297",
   "ttid": "231200@taobao_android_10.69.0",
   "appVersion": "10.69.0",
@@ -16,7 +16,7 @@
   "osVersion": "8.1.0",
   "appUa": "MTOPSDK/3.1.1.7 (Android;8.1.0;google;Pixel 2) DeviceType(Phone)",
   "locale": "zh_CN",
-  "sdkSessionTraceID": "9f613758-de54-4bf5-a891-a5f5f03f6fae",
+  "sdkSessionTraceID": "87523675-8623-426d-a4e3-c648634a591a",
   "hid": "0",
   "site": 0,
   "supportNewWebBridge": "true",
@@ -34,5 +34,5 @@
   "wua": "",
   "wuaT": "",
   "xgst": "CAQaX7fCXtIaI/VyfDzUC/H6wSvmbpZS91INdHsQ6MBMuFYap9theGWYTUA=",
-  "regid": "reg04NDnTmjZ4dv0gPsreazJ1ajn1I8E1-Wj"
+  "regid": "reg04g0MygI89fTwISByQ38d4i0At57aVfMk"
 }

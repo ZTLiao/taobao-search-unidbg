@@ -29,6 +29,7 @@ smsSid=sm2_ym48je8rgojlqdl9svqbi3x1uddcc2xi
 | `x-umt` | [`docs/algorithms/X_UMT.md`](docs/algorithms/X_UMT.md) | `preferredUmt`、22302、SG_NET 服务端 ck 采纳链 |
 
 文档总索引见 [`docs/README.md`](docs/README.md)，历史研究日志在 `docs/research/`。
+从零到验收的完整排查过程（时间线、被证伪的假设、正确方法论、复现清单）见 [`docs/algorithms/FOUR_HEADERS_RESEARCH_JOURNEY.md`](docs/algorithms/FOUR_HEADERS_RESEARCH_JOURNEY.md)。
 
 ## 目录结构
 
@@ -42,7 +43,7 @@ config/
   sgext-device-fields.json             # 23 字段 _N_ 采集表研究夹具
   sglib-inodes.json                    # app_SGLib 文件 inode 表
 src/main/java/com/taobao/search/       # SpringBoot 服务、JNI 补环境、SG 引擎、签名路由
-src/test/java/com/taobao/search/sign/  # PureServerSignExport / XsignProgSignerTest
+src/test/java/com/taobao/search/sign/  # PureServerSignExport / 签名契约测试
 tools/                                 # 纯服务端主线工具（见下）
 tools/xsign/                           # AVMP/PROG 提取与纯算等价实现
 native-client/                         # H3/QUIC 发包客户端 C 源码（Windows）
@@ -92,8 +93,7 @@ MTOP_SOCKS5=127.0.0.1:7890 python tools/pure_server_login_test.py 18819343562 C_
 ## 单元测试
 
 ```bash
-CP="target/classes;target/test-classes;$(tr ':' ';' < target/cp.txt)"
-java -cp "$CP" org.junit.runner.JUnitCore com.taobao.search.sign.XsignProgSignerTest
+mvn test
 ```
 
 ## 已知边界

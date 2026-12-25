@@ -11,7 +11,7 @@ import com.taobao.search.login.LoginChainTrace;
 import java.util.Map;
 
 /**
- * 真实 unidbg 签名后端：模拟 libsgmainso-6.8.261102（SecurityGuard）。
+ * 真实 unidbg 签名后端：模拟 libsgmainso-6.8.260901（SecurityGuard）。
  *
  * 实测链路：JNI_OnLoad(RegisterNatives->JNICLibrary.doCommandNative)
  *   -> init 链 10102/10101/10103/10104

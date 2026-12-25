@@ -82,6 +82,9 @@ def main():
              sign_out, "config/pure-server-device.json", tag],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
     print(r.stdout.decode("utf-8", "replace"), flush=True)
+    if r.returncode != 0:
+        print("[PURE] VERDICT=FAIL 发包进程异常退出 rc=%s（未采纳历史验收文件）" % r.returncode, flush=True)
+        return 1
     v = json.load(io.open("target/h3-verify-%s.json" % tag, encoding="utf-8"))
     sid = v.get("smsSid", "")
     ret = v.get("ret", "")

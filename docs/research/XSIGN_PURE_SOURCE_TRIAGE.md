@@ -945,3 +945,23 @@ mini-wua、sgext 完全一致，x-sign 差异严格在 `[15..26]`。
 - 偏移纠正：`so+0x18f774: bl #0x170d1c`（此前 0x174d1c 为 0x4000 误算）；`so+0x1867e4` 为 dispatch tail。
 - 新增可独立运行的二级解密 VM 直线 PROG：`target/l2-decrypt-prog.json`（`tools/l2_decrypt_prog.py`，2501 步 / 158711 条指令 / 1991 handler，离线重放 2501/2501 全对齐）。
 - 详见 `docs/XSGEXT_ANALYSIS.md` 续六十三。纯服务端网关验收仍未通过。
+
+## PROG 留出审计工具与 2026-12-25 结果
+
+新增 `tools/xsign/prog_holdout_audit.py`：把任意 PROG 资产放进 `target/*/sign-input.json` 全样本集做留出验证，统计 OUT 声明的动态位命中数，并标注样本是否与资产同静态态（`expected_t` / `expected_appended_sha256`）。
+
+```bash
+python tools/xsign/prog_holdout_audit.py --prog target/xsign-prog-c434-finalT.json --out target/prog-holdout-c434-finalT.json
+python tools/xsign/prog_holdout_audit.py --prog target/xsign-prog-quad4.json     --out target/prog-holdout-quad4.json
+```
+
+结果：
+
+| 资产 | 模式 / 节点 | 同静态态 | 跨静态态 | 失配样本 |
+|---|---|---|---|---|
+| `xsign-prog-c434-finalT.json` | c434 / 8558 | 3/3（finalT A/B/C 13/13） | **0/10** | quad4-D 等 10 个样本动态 13 位全错 |
+| `xsign-prog-quad4.json` | digest_input / 28346 | 3/4 | **0/9** | quad4-D `1/13`：index 15,16,18..27 失配 |
+
+资产横向核对：六份 PROG（full16 / finalT / chk3 / f9660 / quad4 / c434-finalT）的 `TBL` 完全相同（768B，sha256 `ee30a29244…`，base `0x41fd4000`），差异只在 `XTMPL` 与 PROG 本体。因此 `c434-finalT` 在别的静态态 0/13 不是查表差异，而是 PROG 把 `A==B==C` 的中间量与分支折叠成了 finalT 现场常量——**13 个动态字符并非 c434 的纯函数，仍耦合抽取现场白盒运行态**。
+
+修正此前表述（§11/续：“这些动态字符现在真正是 c434 的纯函数”）：只在同一静态态的 A/B/C 内成立；跨静态态不成立。要泛化必须做完整符号表达式传播（把静态态也作为显式输入）或恢复 AVMP trace 做多路切片；现有 dump/trace（`target/avmp-miku*`、`target/avmp-symbolic-slice*`、`target/xsign-prog-*` 以外的中间件）已被 `mvn clean` 清理，需按 `avmp_guided_replay.py` / `avmp_symbolic_slice3.py` 流程重采后才能重抽。

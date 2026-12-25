@@ -3,7 +3,6 @@ package com.taobao.search.controller;
 import com.taobao.search.config.DeviceProfileService;
 import com.taobao.search.sign.MtopTokenManager;
 import com.taobao.search.sign.SignerRouter;
-import com.taobao.search.sign.UmidTokenSimulator;
 import com.taobao.search.sign.UnidbgMtopSigner;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -17,7 +16,7 @@ import java.util.Map;
 @RestController
 public class HealthController {
 
-    @Value("${search.sign-backend:h5}")
+    @Value("${search.sign-backend:unidbg}")
     private String backend;
 
     @Value("${mtop.gateway:}")
@@ -42,9 +41,6 @@ public class HealthController {
     private MtopTokenManager tokenManager;
 
     @Autowired
-    private UmidTokenSimulator umidSimulator;
-
-    @Autowired
     private DeviceProfileService deviceProfile;
 
     @Autowired(required = false)
@@ -63,7 +59,6 @@ public class HealthController {
         m.put("appKey", appKey);
         m.put("token", tokenManager.status());
         m.put("nativeBackendEnabled", unidbgEnabled);
-        m.put("umidSimulator", umidSimulator.status());
         m.put("deviceProfile", deviceProfile.status());
         m.put("sgext", unidbgSigner == null
                 ? java.util.Collections.singletonMap("available", false) : unidbgSigner.sgextStatus());
@@ -71,7 +66,8 @@ public class HealthController {
                 "/api/search", "/api/suggest", "/api/image_search", "/api/image_search/path",
                 "/api/image_search/status",
                 "/api/token", "/api/token/handshake", "/api/health",
-                "/api/umid/status", "/api/umid/reinit", "/api/umid/clear"});
+                "/api/login/prelogin", "/api/login/send-code", "/api/login/confirm",
+                "/api/login/autologin", "/api/login/logout"});
         return m;
     }
 }

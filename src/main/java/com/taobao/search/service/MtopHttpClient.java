@@ -69,6 +69,10 @@ public class MtopHttpClient {
     @Autowired
     private SignerRouter signerRouter;
 
+    /** H5 协议/token 握手专用 MD5 签名，不属于 SignerRouter 的 App 签名后端。 */
+    @Autowired
+    private com.taobao.search.sign.H5MtopSigner h5Signer;
+
     @Autowired
     private HumanBehaviorSimulator human;
 
@@ -126,8 +130,10 @@ public class MtopHttpClient {
         }
 
         final String data = rawData != null ? rawData : JSON.toJSONString(bizParams);
-        final String backendUsed = signerRouter.backendName(backend);
-        final boolean needToken = signerRouter.needsToken(backend);
+        final boolean appMode = "app".equalsIgnoreCase(protocolMode);
+        // App 协议走 SignerRouter（unidbg / rpc）；H5 协议仅用标准 _m_h5_tk MD5 握手签名。
+        final String backendUsed = appMode ? signerRouter.backendName(backend) : "h5";
+        final boolean needToken = appMode ? signerRouter.needsToken(backend) : true;
         final int maxAttempts = (handshakeEnabled && needToken) ? Math.max(1, maxRetries + 1) : 1;
 
         List<String> trail = new ArrayList<String>();
@@ -144,7 +150,6 @@ public class MtopHttpClient {
             String uid = loginSession == null ? "" : loginSession.mtopUid();
             // rpc 后端会从真机同步设备身份，ttid 必须一起同步，保证签名 INPUT/form/header/data 同源
             String effTtid = human.effectiveTtid(ttid);
-            boolean appMode = "app".equalsIgnoreCase(protocolMode);
             if (appMode && bootstrapH5Token && attempt == 1 && !tokenManager.hasToken()) {
                 bootstrapH5Guest(utdid);
             }
@@ -163,11 +168,12 @@ public class MtopHttpClient {
             SignContext signCtx = new SignContext(utdid, deviceId, sid, uid, effTtid,
                     "openappkey=DEFAULT_AUTH", "27", human.sessionLat(), human.sessionLng())
                     .withUmt(human.sessionUmt());
-            Map<String, String> sign = signerRouter.sign(api, version, appKey, t, data,
-                    backend, token, finalCookie, signCtx);
+            Map<String, String> sign = "h5".equals(backendUsed)
+                    ? h5Signer.sign(api, version, appKey, t, data, token, finalCookie)
+                    : signerRouter.sign(api, version, appKey, t, data, backend, token, finalCookie, signCtx);
             signMeta = extractMeta(sign);
             // rpc 签名与 buildParams 同源：form 的 identity 必须采用签名结果。
-            if ("rpc".equals(backend)) {
+            if ("rpc".equals(backendUsed)) {
                 if (notEmpty(sign.get("sid"))) sid = sign.get("sid");
                 if (notEmpty(sign.get("uid"))) uid = sign.get("uid");
                 if (notEmpty(sign.get("utdid"))) utdid = sign.get("utdid");
@@ -288,7 +294,7 @@ public class MtopHttpClient {
             }
             if (retryable) {
                 // 网关若未随错误响应下发 Set-Cookie，主动发一次探测请求换 token
-                if (!tokenUpdated) probeHandshake(api, version, backend, utdid);
+                if (!tokenUpdated) probeHandshake(api, version, backendUsed, utdid);
                 lastFail = parsed;
                 continue;
             }
@@ -373,8 +379,8 @@ public class MtopHttpClient {
             // 否则游客 token 遇到登录 cookie2 会被判 SESSION_EXPIRED。
             String bootCookie = mergeCookie(tokenManager.cookie(),
                     loginSession != null && loginSession.hasCookie() ? loginSession.cookieHeader() : null);
-            Map<String, String> sign = signerRouter.sign(api, "1.0", TaobaoConstants.APP_KEY_ALT,
-                    t, data, "h5", null, bootCookie);
+            Map<String, String> sign = h5Signer.sign(api, "1.0", TaobaoConstants.APP_KEY_ALT,
+                    t, data, null, bootCookie);
             Map<String, String> q = buildParams(api, "1.0", t, data, sign, false);
             q.put("appKey", TaobaoConstants.APP_KEY_ALT);
             String bodyData = q.remove("__body_data__");
@@ -393,8 +399,9 @@ public class MtopHttpClient {
     /** 探测握手：_token 为空时发一次最小请求，仅用于换取 Set-Cookie */
     private void probeHandshake(String api, String version, String backend, String utdid) {
         long t = System.currentTimeMillis() / 1000;
-        Map<String, String> sign = signerRouter.sign(api, version, appKey, t, "{}",
-                backend, null, null);
+        Map<String, String> sign = "h5".equals(backend)
+                ? h5Signer.sign(api, version, appKey, t, "{}", null, null)
+                : signerRouter.sign(api, version, appKey, t, "{}", backend, null, null);
         boolean appMode = "app".equalsIgnoreCase(protocol);
         Map<String, String> params = buildParams(api, version, t, "{}", sign, appMode);
         String url = gateway + api + "/" + version + "/"

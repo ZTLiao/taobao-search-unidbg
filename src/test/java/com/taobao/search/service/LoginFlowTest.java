@@ -26,8 +26,8 @@ class LoginFlowTest {
     @Test
     void sendAndConfirmCarryRegionWithoutLosingChallenge() {
         ClientLoginRequest.Device d = new ClientLoginRequest.Device();
-        JSONObject send = info(ClientLoginRequest.sendData(d, "7700900123", "GB", "44", 1L, "trace", null, false));
-        JSONObject login = info(ClientLoginRequest.loginData(d, "7700900123", "GB", "44", "1234", "challenge", 1L, "trace", null, null, false));
+        JSONObject send = info(ClientLoginRequest.sendData(d, "7700900123", "GB", "44", 1L, "trace", null));
+        JSONObject login = info(ClientLoginRequest.loginData(d, "7700900123", "GB", "44", "1234", "challenge", 1L, "trace", null, null));
         for (JSONObject p : Arrays.asList(send, login)) {
             assertEquals("GB", p.getString("countryCode"));
             assertEquals("44", p.getString("phoneCode"));
@@ -183,7 +183,7 @@ class LoginFlowTest {
         d.maskMobile = "138****0000";
         JSONObject root = JSON.parseObject(ClientLoginRequest.loginData(
                 d, "13800000000", "CN", "86", "1234", "challenge", 1L, "trace",
-                new ClientLoginRequest.Wua("wua", "1"), new ClientLoginRequest.Wua("rp", "2"), false));
+                new ClientLoginRequest.Wua("wua", "1"), new ClientLoginRequest.Wua("rp", "2")));
         assertEquals("trace", JSON.parseObject(root.getString("ext")).getString("sdkTraceId"));
         JSONObject login = JSON.parseObject(root.getString("loginInfo"));
         assertEquals("mtop:mtop.taobao.mloginService.smsLogin/1.0",

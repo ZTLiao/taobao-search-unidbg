@@ -5,7 +5,7 @@ public class SearchRequest {
     private String q;              // 关键词
     private int page = 1;
     private int pageSize = 20;
-    private String signBackend;    // 可选: h5 / rpc / unidbg / mock，覆盖全局配置
+    private String signBackend;    // 可选: unidbg / rpc，覆盖全局配置
     private boolean human = true;  // 是否启用人类行为模拟
 
     // ===== BYO 合法凭据（可选）：用户自持的 token / Cookie，跳过自动握手 =====

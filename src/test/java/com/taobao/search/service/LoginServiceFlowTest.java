@@ -36,7 +36,6 @@ class LoginServiceFlowTest {
     private volatile String preloginResponse;
     private volatile String smsLoginResponse;
     private volatile String tokenResponse;
-    private int qrCode = 14030;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -420,129 +419,6 @@ class LoginServiceFlowTest {
         assertFalse(requests.stream().anyMatch(req -> req.path.contains("token.get")));
     }
 
-    @Test
-    void passwordLoginSendsEncryptedPasswordAndScanfaceRisk() throws Exception {
-        LoginService.LoginResult r = service.passwordLogin("alice@example.com", "p@ss中文");
-        assertTrue(r.success, r.ret);
-        assertTrue(r.loggedIn);
-        Request req = lastFor("passwordlogin");
-        assertTrue(req.path.endsWith("/1.0/"), req.path);
-        JSONObject data = JSON.parseObject(form(req.body).get("data"));
-        JSONObject login = nested(data, "loginInfo");
-        assertEquals("alice@example.com", login.getString("loginId"));
-        assertEquals("mtop:com.taobao.mtop.mloginService.login/1.0",
-                login.getJSONObject("ext").getString("aFrom"));
-        assertTrue(login.getBooleanValue("pwdEncrypted"));
-        byte[] cipher = Base64.getDecoder().decode(login.getString("password"));
-        assertEquals(128, cipher.length);
-        assertNotEquals("p@ss中文", login.getString("password"));
-        assertTrue(nested(data, "riskControlInfo").getJSONObject("extRiskData")
-                .getString("scanfaceWua").length() > 0);
-        assertEquals("sid-new", session.mtopSid());
-        assertTrue(requests.stream().anyMatch(x -> x.path.contains("token.get")));
-    }
-
-    @Test
-    void qrPollingFollowsAppCodesAndOnlyRegistersOn3000() throws Exception {
-        LoginService.LoginResult start = service.startQrLogin();
-        assertTrue(start.success, start.ret);
-        assertEquals("qr-token", start.qrToken);
-        assertEquals(2000, start.qrPollMs);
-
-        qrCode = 14030;
-        LoginService.LoginResult waiting = service.pollQrLogin();
-        assertEquals("WAITING", waiting.qrState);
-        assertFalse(session.isLoggedIn());
-
-        qrCode = 14031;
-        LoginService.LoginResult scanned = service.pollQrLogin();
-        assertEquals("SCANNED", scanned.qrState);
-        assertFalse(session.isLoggedIn());
-
-        qrCode = 3000;
-        LoginService.LoginResult success = service.pollQrLogin();
-        assertEquals("SUCCESS", success.qrState);
-        assertTrue(success.loggedIn);
-        assertTrue(session.isLoggedIn());
-
-        JSONObject pollData = JSON.parseObject(form(lastFor("qrcodelogin").body).get("data"));
-        JSONObject tokenInfo = nested(pollData, "tokenInfo");
-        assertEquals("qr-token", tokenInfo.getString("token"));
-        assertEquals("newQRCode", tokenInfo.getString("tokenType"));
-        assertEquals("wua", nested(pollData, "riskControlInfo").getString("wua"));
-    }
-
-    @Test
-    void qrH5BranchReturnsUrlWithoutSession() throws Exception {
-        assertTrue(service.startQrLogin().success);
-        qrCode = 3001;
-        LoginService.LoginResult r = service.pollQrLogin();
-        assertEquals("H5", r.qrState);
-        assertEquals("https://login.example/h5", r.h5Url);
-        assertFalse(r.loggedIn);
-        assertFalse(session.isLoggedIn());
-        assertFalse(session.qrActive());
-        int before = requests.size();
-        assertFalse(service.pollQrLogin().success);
-        assertEquals(before, requests.size());
-    }
-
-    @Test
-    void expiredQrStopsBeforeGateway() throws Exception {
-        assertTrue(service.startQrLogin().success);
-        set(session, "qrStartedAt", System.currentTimeMillis() - 16 * 60 * 1000L);
-        int before = requests.size();
-        LoginService.LoginResult r = service.pollQrLogin();
-        assertEquals("EXPIRED", r.qrState);
-        assertTrue(r.ret.startsWith("LOCAL_ERROR::"));
-        assertEquals(before, requests.size());
-    }
-
-    @Test
-    void faceStartThenConfirmUsesMloginTokenContract() throws Exception {
-        LoginService.LoginResult start = service.startFaceLogin();
-        assertTrue(start.success, start.ret);
-        assertEquals("face-token", start.faceToken);
-        assertEquals("rp-token", start.rpToken);
-        assertEquals("face-scene", start.scene);
-        assertTrue(nested(JSON.parseObject(form(lastFor("prescanfacelogin").body).get("data")),
-                "riskControlInfo").getJSONObject("extRiskData").getString("scanfaceWua").length() > 0);
-
-        LoginService.LoginResult confirm = service.confirmFaceLogin(start.faceToken, start.scene);
-        assertTrue(confirm.success, confirm.ret);
-        assertTrue(confirm.loggedIn);
-        JSONObject info = nested(JSON.parseObject(form(lastFor("mloginTokenLogin").body).get("data")),
-                "tokenInfo");
-        assertEquals("face-token", info.getString("token"));
-        assertEquals("mloginToken", info.getString("tokenType"));
-        assertEquals("face-scene", info.getString("scene"));
-    }
-
-    @Test
-    void h5CallbackTokenIsContinuedThroughUnifySso() throws Exception {
-        String url = "com.ali.user.sdk.webview.result?action=quit&actionType=testAccountSso"
-                + "&token=h5-token&scene=h5-scene";
-        LoginService.LoginResult r = service.continueH5(url, null, null, null);
-        assertTrue(r.success, r.ret);
-        assertTrue(r.loggedIn);
-        assertEquals("SUCCESS", r.actionType);
-        JSONObject h5Data = JSON.parseObject(form(lastFor("unifyssotokenlogin").body).get("data"));
-        JSONObject info = nested(h5Data, "tokenInfo");
-        assertEquals("h5-token", info.getString("token"));
-        assertFalse(info.containsKey("tokenType"));
-        assertEquals("wua", nested(h5Data, "riskControlInfo").getString("wua"));
-    }
-
-    @Test
-    void h5WithoutTokenReportsActionWithoutNetwork() throws Exception {
-        int before = requests.size();
-        LoginService.LoginResult r = service.continueH5("x?actionType=passIVToken", null, null, null);
-        assertFalse(r.success);
-        assertEquals("passIVToken", r.actionType);
-        assertTrue(r.ret.startsWith("LOCAL_ERROR::"));
-        assertEquals(before, requests.size());
-    }
-
     private void handle(HttpExchange exchange) {
         try {
             String path = exchange.getRequestURI().getPath();
@@ -569,26 +445,8 @@ class LoginServiceFlowTest {
                 json = "{\"ret\":[\"FAIL_SYS_USER_VALIDATE::validation required\"],\"data\":{}}";
             } else if (smsLoginResponse != null && path.contains("smslogin")) {
                 json = smsLoginResponse;
-            } else if (path.contains("passwordlogin") || path.contains("mloginTokenLogin")
-                    || path.contains("unifyssotokenlogin") || path.contains("smslogin") || path.contains("autologin")) {
+            } else if (path.contains("smslogin") || path.contains("autologin")) {
                 json = loginResponse();
-            } else if (path.contains("genQrCode")) {
-                json = okData("{\"code\":\"3000\",\"actionType\":\"SUCCESS\",\"returnValue\":{"
-                        + "\"token\":\"qr-token\",\"qrCodeUrl\":\"https://qr.example/short\","
-                        + "\"qrCodeImgUrl\":\"https://qr.example/img.png\",\"pollMilliseconds\":1500}}");
-            } else if (path.contains("qrcodelogin")) {
-                if (qrCode == 3001) {
-                    json = okData("{\"code\":\"3000\",\"actionType\":\"H5\",\"returnValue\":{"
-                            + "\"h5Url\":\"https://login.example/h5\"}}");
-                } else if (qrCode == 3000) {
-                    json = loginResponse();
-                } else {
-                    json = okData("{\"code\":\"" + qrCode + "\",\"actionType\":\"\"}");
-                }
-            } else if (path.contains("prescanfacelogin")) {
-                json = okData("{\"code\":\"3000\",\"actionType\":\"SUCCESS\",\"returnValue\":{"
-                        + "\"token\":\"face-token\",\"scene\":\"face-scene\","
-                        + "\"extMap\":{\"scanFaceLoginRPToken\":\"rp-token\"}}}");
             } else if (path.contains("token.get")) {
                 json = tokenResponse != null ? tokenResponse : okData("{\"code\":\"3000\",\"result\":{\"accessToken\":\"a\",\"refreshToken\":\"r\"}}");
             } else if (path.contains("logout")) {

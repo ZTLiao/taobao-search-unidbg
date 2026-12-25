@@ -17,7 +17,7 @@ java -jar target/taobao-search-unidbg-1.0.0.jar \
   --mtop.gateway=https://acs.m.taobao.com/gw/ \
   --mtop.app-key=21646297 \
   --mtop.ttid=231200@taobao_android_10.69.10 \
-  --search.sign-backend=unidbg --search.sign-fallback=true \
+  --search.sign-backend=unidbg \
   --login.sign-backend=unidbg --login.transport=http \
   --image.provider=mtop --image.sign-backend=unidbg --image.transport=http \
   --unidbg.enabled=true \
@@ -38,7 +38,9 @@ java -jar target/taobao-search-unidbg-1.0.0.jar \
 | 搜索联想 | `GET http://127.0.0.1:9090/api/suggest?q=连衣裙` |
 | 图片搜索 | `POST http://127.0.0.1:9090/api/image_search` |
 | 登录状态 | `http://127.0.0.1:9090/api/login/status` |
-| UMID 状态 | `http://127.0.0.1:9090/api/umid/status` |
+| 发送短信验证码 | `POST http://127.0.0.1:9090/api/login/send-code` |
+| 短信登录确认 | `POST http://127.0.0.1:9090/api/login/confirm` |
+| 退出登录 | `POST http://127.0.0.1:9090/api/login/logout` |
 
 快速验证：
 
@@ -58,16 +60,18 @@ curl -X POST http://127.0.0.1:9090/api/search \
 ## 二、运行模式与启动参数
 
 启动参数决定签名来源和 MTOP 协议，是本项目能否打通登录/图搜的关键。
-来源：`docs/HOOK_GUIDE.md`、`docs/LOGIN_SERVER_PORT.md` 与 `.workbuddy/memory/`。
+来源：`docs/research/HOOK_GUIDE.md`、`docs/research/LOGIN_SERVER_PORT.md` 与 `.workbuddy/memory/`。
+登录只保留短信登录主链（`prelogininfo → smssend → smslogin → token.get → autologin → logout`），
+不再提供密码、扫码、人脸、H5 登录端点。
 
 | 模式 | 用途 | 前置条件 | 核心参数 |
 |---|---|---|---|
 | **app / unidbg**（默认） | acs app 网关 + 本地私有签名，登录/图搜能力最完整 | 无（APK/SO 随包） | `--mtop.protocol=app --mtop.gateway=https://acs.m.taobao.com/gw/ --mtop.app-key=21646297 --search.sign-backend=unidbg --login.sign-backend=unidbg --unidbg.enabled=true --login.transport=http --image.transport=http` |
-| **h5** | 协议握手、health / suggest 联调 | 无 | `--search.sign-backend=h5 --mtop.protocol=h5` |
-| **rpc** | 真机签名，真正过签名层（登录/图搜） | 先启动 `tools/frida_rpc_bridge.py --port 9091` | `--search.sign-backend=rpc --sign.rpc.url=http://<bridge>:9091/api/sign --login.sign-backend=rpc --mtop.protocol=app --mtop.gateway=https://acs.m.taobao.com/gw/ --mtop.app-key=21646297 --mtop.ttid=231200@taobao_android_10.69.10` |
-| **native** | 真机原生 Mtop 栈搜图 | 先启动 frida bridge | `--mtop.protocol=native --sign.rpc.native-search-url=http://<bridge>:9091/api/search/native` |
+| **h5** | 协议握手、health / suggest 联调（H5 `_m_h5_tk` MD5 由内部 H5MtopSigner 处理） | 无 | `--mtop.protocol=h5` |
+| **rpc** | 真机签名，真正过签名层（登录/图搜） | 先启动外部 Frida 签名桥接（不在本仓库内），提供 `/api/sign` | `--search.sign-backend=rpc --sign.rpc.url=http://<bridge>:9091/api/sign --login.sign-backend=rpc --mtop.protocol=app --mtop.gateway=https://acs.m.taobao.com/gw/ --mtop.app-key=21646297 --mtop.ttid=231200@taobao_android_10.69.10` |
+| **native** | 真机原生 Mtop 栈搜图 | 先启动外部 Frida 桥接 | `--mtop.protocol=native --sign.rpc.native-search-url=http://<bridge>:9091/api/search/native` |
 | **watchcat** | 免登录静态 CDN 文本搜索 | 无 | `--mtop.protocol=watchcat` |
-| **app-business** | 完整图片业务链 | 先启动 `tools/image_business_probe.py --serve 9193` | `--mtop.protocol=app-business --image.business-url=http://<probe>:9193/api/image-search/business` |
+| **app-business** | 完整图片业务链 | 先启动外部图片业务探针（不在本仓库内），提供 `/api/image-search/business` | `--mtop.protocol=app-business --image.business-url=http://<probe>:9193/api/image-search/business` |
 
 ### 在 k8s 切换模式
 
@@ -171,7 +175,7 @@ kubectl -n kube-system get deploy metrics-server
 
 - **端口**：容器 `9090`，`server.address=0.0.0.0`，Service 端口同为 `9090`。
 - **探针**：startup（10s 起，5s×30）、readiness（30s 起，10s 一次）、liveness（60s 起，20s 一次），
-  均请求 `/api/health`。unidbg/UMID 初始化较慢，故 startup 给足 150s 窗口。
+  均请求 `/api/health`。unidbg 初始化较慢，故 startup 给足 150s 窗口。
 - **运行用户**：非 root（UID 10001）；`/tmp/tb_img`（图片上传根目录）与 `/app/target`（登录状态文件）
   以 `emptyDir` 挂载可写。
 - **设备画像**：`config/simulated-device.json` / `.properties` 由 `tools/generate_simulated_device.py` 生成，
@@ -192,7 +196,7 @@ kubectl -n kube-system get deploy metrics-server
 
 登录侧同日修正请求形态后（`x-mini-wua` 只发 form、`x-pv` header 省略、profile 快照不覆盖当次
 `sgext`/`miniWua` 等），rpc 与 unidbg 两条纯 HTTP 路径都从 `ILEGEL_SIGN` 进入 `USER_VALIDATE`（419）：
-**签名层已通过**，剩余是账号/风控验证。详见 `docs/LOGIN_SERVER_PORT.md`、`docs/XSGEXT_ANALYSIS.md`。
+**签名层已通过**，剩余是账号/风控验证。详见 `docs/research/LOGIN_SERVER_PORT.md`、`docs/research/XSGEXT_ANALYSIS.md`。
 
 ## 七、运行说明
 

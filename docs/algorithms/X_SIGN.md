@@ -1,6 +1,6 @@
 # `x-sign` 算法与生成链路
 
-> 状态：**已还原并通过真实网关验收**。生产路径为 unidbg 内 `doCommandNative(70102)` 现场同源四头；另有一条文章式纯算 PROG 资产路径（`XsignProgSigner`），可在固定静态态下脱离 native 直接生成 `x-sign`。
+> 状态：**已还原并通过真实网关验收**。生产路径为 unidbg 内 `doCommandNative(70102)` 现场同源四头；文章式纯算 PROG 资产路径仅保留研究脚本（`tools/xsign/`），其 Java 路由后端已废弃删除。
 > 唯一验收判据：`x-retcode=SUCCESS` + `x-aserver-sret=SUCCESS` + `smsSid` + 有效会话。`EXPIRED` / `419` / `14100` / `FAIL_SYS_ILEGEL_SIGN` 均不作为通过证据。
 
 ## 1. 输入构造（a1 / 70102 INPUT）
@@ -50,9 +50,7 @@ x-sign   = XTMPL 模板，由 OUT 把 PROG(_transform(c434)) 的结果填入动�
 - 资产：`target/xsign-prog-c434-finalT.json`（8558 节点）
 - 入口 `in` 全部落在 c434 的 16 字节上（10 个 `in`），`memld=13`、`unsupported=0`
 - A/B/C 三组决定性实验 13/13 闭环
-- Java 实现：`src/main/java/com/taobao/search/sign/XsignProgSigner.java`
-- Python 实现：`tools/xsign/pure_xsign_generator.py`（与 Java 逐字符等价）
-- 单元测试：`XsignProgSignerTest` 5/5 通过
+- Python 实现：`tools/xsign/pure_xsign_generator.py`（唯一保留的 PROG 研究实现；Java 路由/解释器已废弃删除）
 
 **边界**：PROG 资产是特定静态态（固定设备态 / 计数 / sgext 形态）的常量折叠结果；当设备画像或 `x-sgext` 形态变化时须重新抽取对应资产，否则签出的值不被网关认可。当前严格纯服务端验收走的是 70102 现场同源路径，而非固定 PROG 资产。
 
@@ -82,7 +80,6 @@ smsSid=sm2_ym48je8rgojlqdl9svqbi3x1uddcc2xi
 |---|---|
 | `src/main/java/com/taobao/search/sign/SignContext.java` | `buildInput` 构造 a1 |
 | `src/main/java/com/taobao/search/sign/SecurityGuardEngine.java` | 70102 现场调用与 fidelity 补丁 |
-| `src/main/java/com/taobao/search/sign/XsignProgSigner.java` | 文章式 PROG 解释器 |
-| `tools/xsign/pure_xsign_generator.py` | Python 等价实现 |
+| `tools/xsign/pure_xsign_generator.py` | PROG 纯算研究实现 |
 | `tools/xsign/avmp_prog_extract.py` | 从 trace 抽取 PROG/TBL/OUT/XTMPL |
 | `docs/research/XSIGN_PURE_SOURCE_TRIAGE.md` | 源码级还原研究日志 |

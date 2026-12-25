@@ -105,7 +105,6 @@ public class PureServerSignExport {
         boolean umid = Boolean.getBoolean("export.umid");
         System.setProperty("sg.jni.missing", "true");
         System.setProperty("sg.thread.dispatcher", "true");
-        System.setProperty("sg.syscall.fix", "true");
         System.setProperty("unidbg.so-path", "target/sg/libsgmainso-6.8.260901.so");
         System.setProperty("sg.token.getter.hook", umid ? "false" : "true");
         System.setProperty("sg.device.profile", profilePath.isEmpty() ? "config/pure-server-device.json" : profilePath);
@@ -140,12 +139,8 @@ public class PureServerSignExport {
             System.out.println("[export] DeviceInfo overrides loaded=" + n + " from " + devinfoJson);
         }
 
-        // 纯服务端补环境统一由 SecurityGuardEngine 承担（pre12 / count / 550B 字段表），
+        // 纯服务端补环境由 SecurityGuardEngine 固定承担（premid real / count 0x14 / 550B 字段表），
         // 与 70102 同步产出四头，保证 x-sign 与 x-sgext 同源。
-        System.setProperty("sg.sgext.premid", "real");
-        System.setProperty("sg.sgext.count", "0x14");
-        System.setProperty("sg.sgext.fields",
-                String.valueOf(Boolean.parseBoolean(System.getProperty("export.sgext.fields", "true"))));
 
         // UMID 22301 初始化链：已证实可让 sgext 补上 id=00（342B）
         if (umid) {

@@ -92,15 +92,15 @@ public final class ClientLoginRequest {
         }
     }
 
-    /** 生成 mtop.taobao.mloginService.smsSend / mtop.alibaba.havana.login.smssend 的 data。 */
+    /** 生成 mtop.alibaba.havana.login.smssend 的 data。 */
     public static String sendData(Device d, String phone, long nowMs,
-                                   String sdkTraceId, Wua wua, boolean nick) {
-        return sendData(d, phone, "CN", "86", nowMs, sdkTraceId, wua, nick);
+                                   String sdkTraceId, Wua wua) {
+        return sendData(d, phone, "CN", "86", nowMs, sdkTraceId, wua);
     }
 
     public static String sendData(Device d, String phone, String countryCode, String phoneCode, long nowMs,
-                                  String sdkTraceId, Wua wua, boolean nick) {
-        String api = nick ? "mtop.taobao.mloginService.smsSend.nick" : "mtop.taobao.mloginService.smsSend";
+                                  String sdkTraceId, Wua wua) {
+        String api = "mtop.taobao.mloginService.smsSend";
         Map<String, Object> ext = new LinkedHashMap<String, Object>();
         ext.put("apiVersion", "2.0");
         ext.put("deviceName", d.deviceModel);
@@ -108,11 +108,7 @@ public final class ClientLoginRequest {
         ext.put("alipayInstalled", "false");
 
         Map<String, Object> loginInfo = baseLoginInfo(d, nowMs, sdkTraceId, api);
-        if (nick) {
-            loginInfo.put("nick", phone);            // smsSend.nick
-        } else {
-            loginInfo.put("loginId", phone);         // PasswordLoginRequest.loginId
-        }
+        loginInfo.put("loginId", phone);
         loginInfo.put("countryCode", countryCode);
         loginInfo.put("phoneCode", phoneCode);
         loginInfo.put("codeLength", "4");            // 真机是 4，不是旧实现的 6
@@ -122,17 +118,17 @@ public final class ClientLoginRequest {
         return wrap(d, ext, loginInfo, securityData(d, wua, null));
     }
 
-    /** 生成 smsLogin / smsLogin.nick 的 data。 */
+    /** 生成 mtop.alibaba.havana.login.smslogin 的 data。 */
     public static String loginData(Device d, String phone, String smsCode, String smsSid,
                                     long nowMs, String sdkTraceId,
-                                    Wua wua, Wua rpWua, boolean nick) {
-        return loginData(d, phone, "CN", "86", smsCode, smsSid, nowMs, sdkTraceId, wua, rpWua, nick);
+                                    Wua wua, Wua rpWua) {
+        return loginData(d, phone, "CN", "86", smsCode, smsSid, nowMs, sdkTraceId, wua, rpWua);
     }
 
     public static String loginData(Device d, String phone, String countryCode, String phoneCode, String smsCode, String smsSid,
                                    long nowMs, String sdkTraceId,
-                                   Wua wua, Wua rpWua, boolean nick) {
-        String api = nick ? "mtop.taobao.mloginService.smsLogin.nick" : "mtop.taobao.mloginService.smsLogin";
+                                   Wua wua, Wua rpWua) {
+        String api = "mtop.taobao.mloginService.smsLogin";
         Map<String, Object> ext = new LinkedHashMap<String, Object>();
         ext.put("apiVersion", "2.0");
         ext.put("deviceName", d.deviceModel);
@@ -140,11 +136,7 @@ public final class ClientLoginRequest {
         ext.put("alipayInstalled", "false");
 
         Map<String, Object> loginInfo = baseLoginInfo(d, nowMs, sdkTraceId, api);
-        if (nick) {
-            loginInfo.put("nick", phone);
-        } else {
-            loginInfo.put("loginId", phone);
-        }
+        loginInfo.put("loginId", phone);
         loginInfo.put("countryCode", countryCode);
         loginInfo.put("phoneCode", phoneCode);
         loginInfo.put("smsCode", smsCode == null ? "" : smsCode);
@@ -224,124 +216,6 @@ public final class ClientLoginRequest {
         return JSON.toJSONString(data);
     }
 
-    /**
-     * UserLoginServiceImpl.buildPwdLoginRequest；setNewMtopApi 后实际 API 为
-     * mtop.alibaba.havana.login.passwordlogin（aFrom 仍用原类名）。
-     * loginInfo.password 已是 RSA 密文，pwdEncrypted=true；riskControlInfo 用
-     * getScanFaceWSecurityData（含 extRiskData.scanfaceWua）。
-     */
-    public static String passwordData(Device d, String loginId, String encryptedPassword, long nowMs,
-                                      String sdkTraceId, Wua wua, Wua rpWua) {
-        Map<String, Object> ext = new LinkedHashMap<String, Object>();
-        ext.put("apiVersion", "2.0");
-        ext.put("deviceName", d.deviceModel);
-        ext.put("sdkTraceId", sdkTraceId);
-        ext.put("alipayInstalled", "false");
-
-        Map<String, Object> loginInfo = baseLoginInfo(d, nowMs, sdkTraceId,
-                "com.taobao.mtop.mloginService.login");
-        loginInfo.put("loginId", loginId);
-        loginInfo.put("password", encryptedPassword == null ? "" : encryptedPassword);
-        loginInfo.put("pwdEncrypted", true);
-
-        return wrap(d, ext, loginInfo, securityData(d, wua, rpWua));
-    }
-
-    /** UIHavanaComponent.genQrCode：qrCodeGenInfo + 普通 WSecurityData。 */
-    public static String qrCodeData(Device d, long nowMs, Wua wua, int qrSize) {
-        Map<String, Object> info = new LinkedHashMap<String, Object>();
-        info.put("appName", d.appKey);
-        info.put("genQrImage", true);
-        info.put("genShortUrl", true);
-        info.put("qrCodeSize", qrSize);
-        info.put("sdkVersion", d.sdkVersion);
-        info.put("utdid", d.utdid);
-
-        Map<String, Object> data = new LinkedHashMap<String, Object>();
-        data.put("qrCodeGenInfo", JSON.toJSONString(info));
-        data.put("riskControlInfo", JSON.toJSONString(securityData(d, wua, null)));
-        data.put("ext", "{}");
-        return JSON.toJSONString(data);
-    }
-
-    /** UIHavanaComponent.getRpcRequest：tokenInfo 只带 buildBaseLoginRequest 的 4 个设备字段。 */
-    public static String qrTokenLoginData(Device d, String token, String tokenType, Wua wua) {
-        Map<String, Object> info = new LinkedHashMap<String, Object>();
-        info.put("appName", d.appKey);
-        info.put("sdkVersion", d.sdkVersion);
-        info.put("ttid", d.ttid);
-        info.put("utdid", d.utdid);
-        info.put("token", token == null ? "" : token);
-        info.put("tokenType", tokenType == null ? "newQRCode" : tokenType);
-
-        Map<String, Object> data = new LinkedHashMap<String, Object>();
-        data.put("tokenInfo", JSON.toJSONString(info));
-        data.put("riskControlInfo", JSON.toJSONString(securityData(d, wua, null)));
-        data.put("ext", "{}");
-        return JSON.toJSONString(data);
-    }
-
-    /**
-     * UserLoginServiceImpl.getScanToken / buildScanRequest：
-     * loginInfo（buildBaseRequest + 字符串 hid）+ scanface riskControlInfo。
-     */
-    public static String faceScanData(Device d, long nowMs, String sdkTraceId, Wua wua, Wua rpWua) {
-        Map<String, Object> ext = new LinkedHashMap<String, Object>();
-        ext.put("apiVersion", "2.0");
-        ext.put("deviceName", d.deviceModel);
-        ext.put("sdkTraceId", sdkTraceId);
-
-        Map<String, Object> loginInfo = baseTokenInfo(d, nowMs, sdkTraceId,
-                "mtop.taobao.mloginService.preScanFaceLogin");
-        loginInfo.put("hid", d.hid == null ? "0" : d.hid);
-
-        Map<String, Object> data = new LinkedHashMap<String, Object>();
-        data.put("ext", JSON.toJSONString(ext));
-        data.put("loginInfo", JSON.toJSONString(loginInfo));
-        data.put("riskControlInfo", JSON.toJSONString(securityData(d, wua, rpWua)));
-        return JSON.toJSONString(data);
-    }
-
-    /**
-     * UserLoginServiceImpl.getTokenLoginRpcRequest（人脸验证成功后的 token 提交）：
-     * tokenInfo.tokenType 固定 mloginToken，token/scene 来自 preScanFaceLogin。
-     */
-    public static String faceTokenLoginData(Device d, String token, String scene, long nowMs,
-                                            String sdkTraceId, Wua wua) {
-        Map<String, Object> ext = new LinkedHashMap<String, Object>();
-        ext.put("apiVersion", "2.0");
-        ext.put("deviceName", d.deviceModel);
-        ext.put("sdkTraceId", sdkTraceId);
-
-        Map<String, Object> info = baseTokenInfo(d, nowMs, sdkTraceId,
-                "com.taobao.mtop.mloginService.mloginTokenLogin");
-        info.put("tokenType", "mloginToken");
-        info.put("scene", scene == null ? "" : scene);
-        info.put("token", token == null ? "" : token);
-
-        Map<String, Object> data = new LinkedHashMap<String, Object>();
-        data.put("ext", JSON.toJSONString(ext));
-        data.put("tokenInfo", JSON.toJSONString(info));
-        data.put("riskControlInfo", JSON.toJSONString(securityData(d, wua, null)));
-        return JSON.toJSONString(data);
-    }
-
-    /**
-     * UserLoginServiceImpl.buildUnifySsoTokenLoginRequest：
-     * tokenInfo 只有 buildBaseRequest + token，tokenType 为空。
-     */
-    public static String uccTokenLoginData(Device d, String token, long nowMs,
-                                           String sdkTraceId, Wua wua) {
-        Map<String, Object> info = baseTokenInfo(d, nowMs, sdkTraceId,
-                "mtop.com.taobao.mloginservice.unifyssotokenlogin");
-        info.put("token", token == null ? "" : token);
-
-        Map<String, Object> data = new LinkedHashMap<String, Object>();
-        data.put("tokenInfo", JSON.toJSONString(info));
-        data.put("riskControlInfo", JSON.toJSONString(securityData(d, wua, null)));
-        return JSON.toJSONString(data);
-    }
-
     /** LoginRequestBase + MemberRequestBase，对应 UserLoginServiceImpl.buildBaseRequest。 */
     private static Map<String, Object> baseLoginInfo(Device d, long nowMs, String sdkTraceId, String apiName) {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -387,18 +261,6 @@ public final class ClientLoginRequest {
             m.put("deviceTokenKey", d.deviceTokenKey);
             m.put("deviceTokenSign", d.deviceTokenSign);
         }
-        return m;
-    }
-
-    /**
-     * TokenLoginRequest / LoginRequestBase 的字段集：不带 PasswordLoginRequest 的
-     * loginType/pwdEncrypted，也没有 SMSLoginRequest 的内层 ext（ext 走 data 顶层）。
-     */
-    private static Map<String, Object> baseTokenInfo(Device d, long nowMs, String sdkTraceId, String apiName) {
-        Map<String, Object> m = baseLoginInfo(d, nowMs, sdkTraceId, apiName);
-        m.remove("loginType");
-        m.remove("pwdEncrypted");
-        m.remove("ext");
         return m;
     }
 
