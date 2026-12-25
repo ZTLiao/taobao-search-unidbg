@@ -52,6 +52,24 @@ public class SignerRouter {
     @Autowired(required = false)
     private UmidMtopSigner umidSigner;
 
+    @Autowired(required = false)
+    private XsignProgSigner progSigner;
+
+    /**
+     * 冻结 x-sgext 设备指纹常量（看雪 292631 离线模型：APPENDED 是同一次 trace 的常量）。
+     * native 进程每次生成的 x-sgext body 含跨进程动态 TLV 残差，与 PROG 折叠时的
+     * APPENDED 不一致会导致网关 FAIL_SYS_ILEGEL_SIGN。配置后 prog 后端发送并参与
+     * 摘要计算的 x-sgext 与 PROG 提取时的现场常量逐字节一致。
+     */
+    @Value("${login.x-sgext:}")
+    private String configuredSgext;
+
+    public String effectiveSgext() {
+        String v = configuredSgext;
+        if (v == null || v.trim().isEmpty()) v = System.getProperty("sg.x-sgext", "");
+        return (v == null || v.trim().isEmpty()) ? null : v.trim();
+    }
+
     public Map<String, String> sign(String api, String version, String appKey, long t,
                                     String data, String requestedBackend) {
         return sign(api, version, appKey, t, data, requestedBackend, null, null);
@@ -92,6 +110,37 @@ public class SignerRouter {
                     }
                     nativeHeaders.put("_native_headers", String.valueOf(nativeHeaders.size()));
                     return enforceNativeHealth(nativeHeaders);
+                }
+                case "prog": {
+                    // 纯服务端 x-sign：四头由 unidbg 同源产出（保证 x-mini-wua / x-sgext /
+                    // x-umt 与设备态一致），x-sign 由离线提取的直线 PROG 直接计算，
+                    // 不调用 70102 的 AVMP 白盒变换。
+                    if (unidbgSigner == null || progSigner == null || !progSigner.isEnabled()) {
+                        throw new IllegalStateException("prog 后端未启用 (unidbg 或 PROG 资产缺失)");
+                    }
+                    Map<String, String> headers = unidbgSigner.sign(
+                            api, version, appKey, t, data, token, cookie, ctx);
+                    try {
+                        Map<String, String> h5 = h5Signer.sign(api, version, appKey, t, data, token, cookie);
+                        String md5 = h5.get("sign");
+                        if (md5 != null && !md5.isEmpty()) headers.put("sign", md5);
+                    } catch (Exception ignored) {
+                        // H5 token 不可用时仍保留 native 四头，由网关响应诊断
+                    }
+                    if (ctx == null) {
+                        throw new IllegalStateException("prog 后端缺少 SignContext，无法构造 a1");
+                    }
+                    String frozenSgext = effectiveSgext();
+                    if (frozenSgext != null) {
+                        headers.put("x-sgext", frozenSgext);
+                    }
+                    String a1 = ctx.buildInput(appKey, md5Hex(data), t, api, version);
+                    String xsign = progSigner.sign(a1, headers.get("x-mini-wua"),
+                            headers.get("x-sgext"), t);
+                    headers.put("x-sign", xsign);
+                    headers.put("_xsign_source", "prog:" + progSigner.assetPath());
+                    if (frozenSgext != null) headers.put("_xsgext_frozen", "true");
+                    return enforceNativeHealth(headers);
                 }
                 case "umid": {
                     if (umidSigner == null) {
@@ -139,7 +188,7 @@ public class SignerRouter {
     /** 登录 SDK 的 securitybody WUA，按同一签名后端路由。 */
     public String wua(String timestamp, String appKey, int env, String requestedBackend) {
         String b = normalize(requestedBackend);
-        if ("unidbg".equals(b) && unidbgSigner != null) return unidbgSigner.wua(timestamp, appKey, env);
+        if (usesUnidbg(b) && unidbgSigner != null) return unidbgSigner.wua(timestamp, appKey, env);
         if ("rpc".equals(b)) return rpcSigner.wua(timestamp, appKey, env);
         return "";
     }
@@ -149,20 +198,20 @@ public class SignerRouter {
         if (key == null || key.isEmpty() || params == null || params.isEmpty()) return "";
         String b = normalize(requestedBackend);
         if ("rpc".equals(b)) return rpcSigner.deviceTokenSign(key, params);
-        if ("unidbg".equals(b) && unidbgSigner != null) return unidbgSigner.deviceTokenSign(key, params);
+        if (usesUnidbg(b) && unidbgSigner != null) return unidbgSigner.deviceTokenSign(key, params);
         return "";
     }
 
     /** 仅 unidbg 需要：在 WUA 前预置设备身份，避免 native 先以空身份初始化。 */
     public void prepare(String requested, SignContext ctx) {
         String b = backendName(requested);
-        if ("unidbg".equals(b) && unidbgSigner != null) unidbgSigner.prepare(ctx);
+        if (usesUnidbg(b) && unidbgSigner != null) unidbgSigner.prepare(ctx);
     }
 
     /** Local signer status; UMID initialization happens in prepare(), outside this method. */
     public Map<String, Object> nativeUmidStatus(String requested) {
         String b = backendName(requested);
-        if (!"unidbg".equals(b) || unidbgSigner == null) {
+        if (!usesUnidbg(b) || unidbgSigner == null) {
             return java.util.Collections.<String, Object>singletonMap("available", false);
         }
         Map<String, Object> status = new java.util.LinkedHashMap<String, Object>();
@@ -173,23 +222,27 @@ public class SignerRouter {
 
     public String rpDeviceInfo(String requested, String model, String brand, String osVersion) {
         String b = backendName(requested);
-        return "unidbg".equals(b) && unidbgSigner != null
+        return usesUnidbg(b) && unidbgSigner != null
                 ? unidbgSigner.rpDeviceInfo(model, brand, osVersion) : null;
     }
 
     public String nativeUmt(String requested) {
         String b = backendName(requested);
-        return "unidbg".equals(b) && unidbgSigner != null ? unidbgSigner.nativeUmt() : null;
+        return usesUnidbg(b) && unidbgSigner != null ? unidbgSigner.nativeUmt() : null;
     }
 
     public String backendName(String requested) {
         return normalize(requested);
     }
 
-    /** h5 / unidbg 后端依赖 token 握手（MD5 sign 需要 token），需触发「拿 token → 重算 sign → 重试」闭环 */
+    public String progAssetPath() {
+        return progSigner != null && progSigner.isEnabled() ? progSigner.assetPath() : null;
+    }
+
+    /** h5 / unidbg / prog 后端依赖 token 握手（MD5 sign 需要 token），需触发「拿 token → 重算 sign → 重试」闭环 */
     public boolean needsToken(String requested) {
         String b = normalize(requested);
-        return "h5".equals(b) || "unidbg".equals(b);
+        return "h5".equals(b) || usesUnidbg(b);
     }
 
     public List<String> availableBackends() {
@@ -204,15 +257,34 @@ public class SignerRouter {
         if (umidSigner != null) {
             l.add("umid");
         }
+        if (progSigner != null && progSigner.isEnabled()) {
+            l.add("prog");
+        }
         l.add("mock");
         return l;
+    }
+
+    private static boolean usesUnidbg(String b) {
+        return "unidbg".equals(b) || "prog".equals(b);
+    }
+
+    private static String md5Hex(String s) {
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("MD5")
+                    .digest((s == null ? "" : s).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(d.length * 2);
+            for (byte x : d) sb.append(String.format("%02x", x & 0xFF));
+            return sb.toString();
+        } catch (Exception e) {
+            throw new IllegalStateException("MD5 不可用", e);
+        }
     }
 
     private String normalize(String b) {
         String x = (b == null || b.trim().isEmpty()) ? defaultBackend : b.trim();
         x = x.toLowerCase(Locale.ROOT);
         return ("h5".equals(x) || "rpc".equals(x) || "unidbg".equals(x)
-                || "umid".equals(x) || "mock".equals(x))
+                || "umid".equals(x) || "prog".equals(x) || "mock".equals(x))
                 ? x : "mock";
     }
 }

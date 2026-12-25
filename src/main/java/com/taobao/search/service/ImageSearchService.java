@@ -84,12 +84,12 @@ public class ImageSearchService {
     @Value("${image.timeout-ms:45000}")
     private int timeoutMs;
 
-    /** auto=bridge 在线走原生栈，否则纯服务端；native/http 可强制。 */
-    @Value("${image.transport:auto}")
+    /** HTTP 模式不访问设备桥接。 */
+    @Value("${image.transport:http}")
     private String imageTransport;
 
     /** 手工 HTTP 链路补 App WebView Cookie（x5secdata 等）。 */
-    @Value("${image.app-cookie:true}")
+    @Value("${image.app-cookie:false}")
     private boolean appCookieEnabled;
 
     @Value("${mtop.app-version:10.69.10}")
@@ -110,6 +110,15 @@ public class ImageSearchService {
     public Map<String, Object> status() {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("provider", provider);
+        if ("local-visual".equalsIgnoreCase(provider)) {
+            m.put("gatewayProtocol", "local-visual");
+            m.put("transport", "http");
+            m.put("signBackend", "local-chinese-clip");
+            m.put("loginRequired", false);
+            m.put("pageSizeLimit", 10);
+            return m;
+        }
+        m.put("transport", imageTransport);
         m.put("gatewayProtocol", "app-forced");
         m.put("signBackend", imageSignBackend);
         m.put("maxDimension", maxDimension);
@@ -170,14 +179,15 @@ public class ImageSearchService {
         boolean hasRequestCookie = req.getCookie() != null && !req.getCookie().trim().isEmpty();
         if (loginSession != null && !hasRequestCookie && !loginSession.hasCookie()) {
             return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH, backend,
-                            "淘宝图搜要求登录：先在 /login.html 扫码或密码登录，或注入 Cookie")
+                            "图搜需要登录：当前请求和服务端会话均未提供 Cookie")
                     .withDiagnostics("LOGIN_REQUIRED", "none", 0,
-                            "游客请求会被 bx-action=login 拦截；登录成功后用同一会话重试",
+                            "本地检查未通过，未向网关发送图搜请求。请完成官方登录授权后重试。",
                             null, null);
         }
         // 手工链路补 App WebView 的 x5secdata 等验证 Cookie，可与登录 Cookie 同发。
         String injectCookie = req.getCookie();
-        if (appCookieEnabled && nativeSearch != null && nativeSearch.isConfigured()) {
+        if (!"http".equalsIgnoreCase(imageTransport) && appCookieEnabled
+                && nativeSearch != null && nativeSearch.isConfigured()) {
             String appCookie = nativeSearch.appCookieFor("https://acs.m.taobao.com/");
             if (notEmpty(appCookie)) {
                 injectCookie = notEmpty(injectCookie) ? injectCookie + "; " + appCookie : appCookie;

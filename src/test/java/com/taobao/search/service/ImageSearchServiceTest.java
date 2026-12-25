@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /** 原生拍立淘请求形状、图片重编码和嵌套结果适配。 */
 class ImageSearchServiceTest {
@@ -34,6 +35,40 @@ class ImageSearchServiceTest {
         set(service, "defaultPssource", "sy");
         set(service, "defaultPhotofrom", "album");
         set(service, "appVersion", "10.69.10");
+    }
+
+    @Test
+    void httpSearchDoesNotConsultDeviceEvenWithLegacyCookieSetting() throws Exception {
+        NativeSearchClient bridge = mock(NativeSearchClient.class);
+        set(service, "nativeSearch", bridge);
+        set(service, "imageTransport", "http");
+        set(service, "appCookieEnabled", true);
+        mtop.response = ApiResponse.fail("fixture", "fixture", "offline");
+        ImageSearchRequest req = new ImageSearchRequest();
+        req.setImageBase64(png(8, 8));
+        assertSame(mtop.response, service.search(req));
+        verifyNoInteractions(bridge);
+    }
+
+    @Test
+    void localCatalogSearchIgnoresAccountAndDeviceAndReportsItsScope() throws Exception {
+        NativeSearchClient bridge = mock(NativeSearchClient.class);
+        LoginSession session = mock(LoginSession.class);
+        VisualImageClient catalog = mock(VisualImageClient.class);
+        set(service, "nativeSearch", bridge);
+        set(service, "loginSession", session);
+        set(service, "visualImage", catalog);
+        set(service, "provider", "local-visual");
+        ImageSearchRequest req = new ImageSearchRequest();
+        req.setImageBase64(png(10, 10));
+        ApiResponse result = ApiResponse.ok("catalog-image-search", "SUCCESS", "local-chinese-clip", null,
+                new LinkedHashMap<>(), items(item("42", "快照", "5", "")));
+        when(catalog.search(req.getImageBase64())).thenReturn(result);
+        assertEquals(false, service.status().get("loginRequired"));
+        assertEquals(result.getSignBackend(), service.status().get("signBackend"));
+        assertSame(result, service.search(req));
+        assertNull(mtop.api);
+        verifyNoInteractions(bridge, session);
     }
 
     @Test

@@ -30,4 +30,25 @@ class LoginControllerDiagnosticsTest {
         assertEquals(false, diagnostics.get("smsAccepted"));
         verify(service, never()).sendCode(anyString(), anyString(), anyString());
     }
+
+    @Test
+    void persistentLogoutRequirementStopsAfterOneLogoutAndRecheck() {
+        LoginService service = mock(LoginService.class);
+        LoginService.LoginResult pre = new LoginService.LoginResult();
+        pre.success = true;
+        pre.needLogout = "true";
+        LoginService.LogoutResult logout = new LoginService.LogoutResult();
+        logout.success = true;
+        when(service.logout()).thenReturn(logout);
+        when(service.prelogin("13800000000", "86", "CN")).thenReturn(pre);
+        LoginController controller = new LoginController();
+        ReflectionTestUtils.setField(controller, "loginService", service);
+        Map<?, ?> data = (Map<?, ?>) controller.sendCode(Collections.<String, Object>singletonMap(
+                "phone", "13800000000")).get("data");
+        assertEquals(false, data.get("success"));
+        assertTrue(String.valueOf(data.get("ret")).startsWith("PRELOGIN_LOGOUT_REQUIRED"));
+        verify(service, times(2)).prelogin("13800000000", "86", "CN");
+        verify(service).logout();
+        verify(service, never()).sendCode(anyString(), anyString(), anyString());
+    }
 }

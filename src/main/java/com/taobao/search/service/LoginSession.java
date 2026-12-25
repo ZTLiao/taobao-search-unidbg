@@ -112,6 +112,7 @@ public class LoginSession {
         synchronized (lock) {
             qrState = state == null ? "FAILURE" : state;
             qrH5Url = h5Url == null ? "" : h5Url;
+            if (!"WAITING".equals(qrState) && !"SCANNED".equals(qrState)) qrToken = null;
         }
     }
 
@@ -210,9 +211,13 @@ public class LoginSession {
             this.ssoToken = ssoToken;
             this.deviceTokenKey = deviceTokenKey;
             this.deviceTokenSalt = deviceTokenSalt;
+            // 新身份不能继承上次登录的附属凭据，即使本次 token.get 失败。
+            accessToken = null;
+            refreshToken = null;
             this.phone = phone;
             loggedInAt = System.currentTimeMillis();
             clearSmsChallenge();
+            clearQrLocked();
             return true;
         }
     }

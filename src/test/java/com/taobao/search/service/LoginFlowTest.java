@@ -3,6 +3,7 @@ package com.taobao.search.service;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.taobao.search.login.ClientLoginRequest;
+import com.taobao.search.login.LoginDiagnostics;
 import com.taobao.search.login.LoginPhone;
 import org.junit.jupiter.api.Test;
 
@@ -125,6 +126,27 @@ class LoginFlowTest {
                         + "\"actionType\":\"TOAST\",\"returnValue\":{\"data\":"
                         + "\"{\\\"sid\\\":\\\"sid-value\\\",\\\"userId\\\":\\\"uid-value\\\"}\"}}}", true);
         assertFalse(result.success);
+    }
+
+    @Test
+    void preloginAndSmsResponsesCannotTreatVerificationAsSuccess() {
+        LoginService.LoginResult prelogin = new LoginService.LoginResult();
+        prelogin.api = "mtop.com.taobao.mloginService.prelogininfo";
+        LoginService.parseResponse(prelogin,
+                "{\"ret\":[\"SUCCESS::ok\"],\"data\":{\"code\":\"3000\","
+                        + "\"actionType\":\"SUCCESS\",\"returnValue\":{"
+                        + "\"loginValidators\":{\"verify\":\"true\"}}}}", false, false);
+        assertFalse(prelogin.success);
+        assertTrue(LoginDiagnostics.requiresVerification(prelogin));
+
+        LoginService.LoginResult sent = new LoginService.LoginResult();
+        sent.api = "mtop.alibaba.havana.login.smssend";
+        LoginService.parseResponse(sent,
+                "{\"ret\":[\"SUCCESS::ok\"],\"data\":{\"code\":\"3000\","
+                        + "\"actionType\":\"SUCCESS\",\"smsSid\":\"challenge\","
+                        + "\"returnValue\":{\"loginValidators\":{\"verify\":\"slider\"}}}}", false, true);
+        assertFalse(sent.success);
+        assertEquals("VERIFICATION_REQUIRED", LoginDiagnostics.category(sent));
     }
 
     @Test

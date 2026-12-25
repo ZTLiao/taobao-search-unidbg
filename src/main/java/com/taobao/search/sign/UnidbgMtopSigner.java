@@ -28,8 +28,15 @@ public class UnidbgMtopSigner implements MtopSigner {
     @Value("${mtop.app-version:10.69.10}")
     private String appVersion;
 
-    /** 实验性 native UMID 初始化；其线程会拉网，但当前可能破坏后续 20102 WUA，生产默认关闭。 */
-    @Value("${login.umid-native-init:false}")
+    /**
+     * native UMID 初始化（22303/22301/22302 链）。
+     *
+     * 文档 docs/XSGEXT_ANALYSIS.md §7 已证伪旧担忧「UMID 线程破坏 20102 WUA」：
+     * 该链之后的 WUA 仍产出 len=157、FKr2_ 前缀完整结果，且 x-sgext 稳定多出
+     * type=10/id=00 字段（raw 298B -> 338B）。id=00 是登录网关指纹的组成部分，
+     * 因此生产默认开启；如需 A/B 对照可用 -Dlogin.umid-native-init=false 关闭。
+     */
+    @Value("${login.umid-native-init:true}")
     private boolean nativeUmidInit;
 
     private volatile SecurityGuardEngine engine;

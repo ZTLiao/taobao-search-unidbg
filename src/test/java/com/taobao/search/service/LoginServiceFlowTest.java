@@ -4,6 +4,7 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.taobao.search.controller.LoginController;
 import com.taobao.search.login.RealDeviceProfile;
 import com.taobao.search.sign.SignContext;
 import com.taobao.search.sign.SignerRouter;
@@ -20,6 +21,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /** 用本地假网关串起 prelogin → 发码 → 登录 → token.get → autologin → logout。 */
 class LoginServiceFlowTest {
@@ -30,6 +33,9 @@ class LoginServiceFlowTest {
     private final List<Request> requests = new ArrayList<Request>();
     private boolean failLogout;
     private boolean requireValidation;
+    private volatile String preloginResponse;
+    private volatile String smsLoginResponse;
+    private volatile String tokenResponse;
     private int qrCode = 14030;
 
     @BeforeEach
@@ -68,6 +74,66 @@ class LoginServiceFlowTest {
     @AfterEach
     void tearDown() {
         if (server != null) server.stop(0);
+    }
+
+    @Test
+    void httpLoginUsesOnlyLocalTestGatewayAndConsumesChallengeOnce() throws Exception {
+        NativeSearchClient bridge = mock(NativeSearchClient.class);
+        set(service, "nativeClient", bridge);
+        set(service, "loginTransport", "http");
+        set(service, "signBackend", "unidbg");
+        set(service, "umt", "fixture-only");
+        LoginController controller = new LoginController();
+        set(controller, "loginService", service);
+        set(controller, "session", session);
+        Map<String, Object> body = new HashMap<>();
+        body.put("phone", "13800000000");
+        preloginResponse = okData("{\"code\":3000,\"actionType\":\"H5\",\"returnValue\":{\"h5Url\":\"https://example.invalid/check\"}}");
+        Map<?, ?> blocked = (Map<?, ?>) controller.sendCode(body).get("data");
+        assertEquals(false, blocked.get("success"));
+        assertEquals("VERIFICATION_REQUIRED", ((Map<?, ?>) blocked.get("diagnostics")).get("category"));
+        assertEquals(1, requests.size());
+        assertTrue(requests.get(0).path.contains("prelogininfo"));
+
+        preloginResponse = null;
+        Map<?, ?> sent = (Map<?, ?>) controller.sendCode(body).get("data");
+        assertEquals(true, sent.get("success"));
+        assertEquals("http", ((Map<?, ?>) sent.get("diagnostics")).get("transport"));
+        body.put("smsSid", sent.get("smsSid"));
+        body.put("code", "1234");
+        Map<?, ?> login = (Map<?, ?>) controller.confirm(body).get("data");
+        assertEquals(true, login.get("loggedIn"));
+        assertEquals(false, login.get("sessionVerified"));
+        assertEquals(false, controller.confirm(body).get("ok"));
+        assertEquals(5, requests.size());
+        verifyNoInteractions(bridge);
+    }
+
+    @Test
+    void incompleteLoginPreservesOldIdentityAndSkipsTokenRequest() {
+        session.registerMtopSession("old-sid", "old-uid");
+        session.captureSmsChallenge("+8613800000000", "challenge");
+        smsLoginResponse = okData("{\"code\":3000,\"actionType\":\"SUCCESS\",\"returnValue\":{\"sid\":\"partial\"}}");
+        LoginService.LoginResult r = service.confirm("13800000000", "1234", "challenge");
+        assertFalse(r.success);
+        assertFalse(r.loggedIn);
+        assertEquals("SESSION_INCOMPLETE", com.taobao.search.login.LoginDiagnostics.category(r));
+        assertEquals("old-sid", session.mtopSid());
+        assertEquals(1, requests.size());
+    }
+
+    @Test
+    void malformedOptionalResponseCannotLeakPreviousTokenOrFailNewLogin() {
+        session.registerMtopSession("old-sid", "old-uid");
+        session.setAccessTokens("old-access", "old-refresh");
+        session.captureSmsChallenge("+8613800000000", "challenge");
+        tokenResponse = okData("{\"code\":3000,\"result\":\"invalid-json\"}");
+        LoginService.LoginResult r = service.confirm("13800000000", "1234", "challenge");
+        assertTrue(r.success);
+        assertTrue(r.loggedIn);
+        assertEquals("uid-new", session.mtopUid());
+        assertEquals(false, session.status().get("hasAccessToken"));
+        assertEquals(2, requests.size());
     }
 
     @Test
@@ -415,6 +481,10 @@ class LoginServiceFlowTest {
         assertEquals("https://login.example/h5", r.h5Url);
         assertFalse(r.loggedIn);
         assertFalse(session.isLoggedIn());
+        assertFalse(session.qrActive());
+        int before = requests.size();
+        assertFalse(service.pollQrLogin().success);
+        assertEquals(before, requests.size());
     }
 
     @Test
@@ -488,7 +558,7 @@ class LoginServiceFlowTest {
 
             String json;
             if (path.contains("prelogininfo")) {
-                json = okData("{\"code\":\"3000\",\"actionType\":\"SUCCESS\","
+                json = preloginResponse != null ? preloginResponse : okData("{\"code\":\"3000\",\"actionType\":\"SUCCESS\","
                         + "\"returnValue\":{\"needLogout\":\"false\",\"loginValidators\":{}}}");
             } else if (requireValidation && path.contains("smssend")) {
                 json = "{\"ret\":[\"FAIL_SYS_USER_VALIDATE::validation required\"],\"data\":{}}";
@@ -497,6 +567,8 @@ class LoginServiceFlowTest {
                         + "\"returnValue\":{\"extMap\":{\"smsSid\":\"challenge\"}}}");
             } else if (requireValidation && path.contains("smslogin")) {
                 json = "{\"ret\":[\"FAIL_SYS_USER_VALIDATE::validation required\"],\"data\":{}}";
+            } else if (smsLoginResponse != null && path.contains("smslogin")) {
+                json = smsLoginResponse;
             } else if (path.contains("passwordlogin") || path.contains("mloginTokenLogin")
                     || path.contains("unifyssotokenlogin") || path.contains("smslogin") || path.contains("autologin")) {
                 json = loginResponse();
@@ -518,7 +590,7 @@ class LoginServiceFlowTest {
                         + "\"token\":\"face-token\",\"scene\":\"face-scene\","
                         + "\"extMap\":{\"scanFaceLoginRPToken\":\"rp-token\"}}}");
             } else if (path.contains("token.get")) {
-                json = okData("{\"code\":\"3000\",\"result\":{\"accessToken\":\"a\",\"refreshToken\":\"r\"}}");
+                json = tokenResponse != null ? tokenResponse : okData("{\"code\":\"3000\",\"result\":{\"accessToken\":\"a\",\"refreshToken\":\"r\"}}");
             } else if (path.contains("logout")) {
                 json = failLogout
                         ? "{\"ret\":[\"FAIL_BIZ_TEST::logout\"],\"data\":{\"code\":\"500\",\"actionType\":\"TOAST\"}}"

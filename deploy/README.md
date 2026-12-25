@@ -51,10 +51,9 @@ curl -X POST http://127.0.0.1:9090/api/search \
 ```
 
 > 说明：默认 `mtop.protocol=app` + `search.sign-backend=unidbg`，走 acs app 网关和本地私有签名。
-> `login.transport` 与 `image.transport` 都固定为 `http`（`native` 依赖 frida bridge；图搜默认 `auto`
-> 在 bridge 在线时会自动改走原生栈，不再是纯服务端）。真实业务接口仍可能返回网关风控
-> （`RISK_CONTROL` / `USER_VALIDATE`）：`USER_VALIDATE`（419）表示签名层已通过，这是服务端策略结果，
-> 不是部署故障；判断部署是否正常以 `/api/health` 返回 `status: UP` 为准。
+> `login.transport` 与 `image.transport` 均默认使用 `http`。真实业务接口仍可能返回网关风控
+> （`RISK_CONTROL` / `USER_VALIDATE`）。419 表示拦截或需要验证，无法确认签名是否通过。
+> `/api/health` 返回 `UP` 只说明服务在运行。`/api/login/diagnostics` 的 `localSignerPresent` 表示本地签名组件是否已装配。
 
 ## 二、运行模式与启动参数
 
@@ -183,8 +182,7 @@ kubectl -n kube-system get deploy metrics-server
 ## 六、2026-12-04 纯服务端模式实测记录
 
 在 9090 以 app / unidbg 模式启动（关键参数见「一、本地手动测试」），并显式加上
-`--image.transport=http`：本机 frida bridge 在 9191 在线时，图搜默认 `auto` 会自动改走原生栈，
-只有显式 `http` 才是纯服务端。历史测试曾沿用 live-profile 与旧会话；当前登录态仅在进程内存中有效，重启后需重新登录。
+`--image.transport=http`。当时图搜默认为 `auto`，现已改为 `http`。历史测试曾沿用 live-profile 与旧会话，当前登录态仅在进程内存中有效，重启后需重新登录。
 
 | 端点 | 实测结果 |
 |---|---|

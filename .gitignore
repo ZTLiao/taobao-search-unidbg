@@ -1,12 +1,28 @@
+# Build / IDE
+target/
+out/
 *.iml
 *.ipr
 *.iws
-*.svn
-target/
-*.jar
 *.class
-out
+*.jar
+*.obj
 __pycache__/
+*.pyc
 .idea/
+.vs/
+*.suo
+*.user
 .workbuddy/
+
+# Local research captures (never commit real-device data)
+config/real-*.prop
+config/real-*.json
+config/live-device-*.json
+config/old-device-*.json
+target/rootfs/
+target/h3-verify/
+target/h3-client-pure-sim/
+tools/maven/
+tools/settings.xml
 vendor/unidbg/

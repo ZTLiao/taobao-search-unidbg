@@ -45,6 +45,85 @@ public class TaobaoJni extends AbstractJni {
     private static volatile int buildSdk = 27;
     private static volatile String buildFingerprint =
             "google/walleye/walleye:8.1.0/OPM1.171019.011/4448085:user/release-keys";
+
+    /**
+     * 真机动态采集值覆盖表（cmd -> 当次采集值）。
+     *
+     * 依据：frida 冷启动采集（tools/probe_devinfo_remote.py）显示 DeviceInfoCapturer 的
+     * cmd146 每次冷启动都不同（104468217856 / 104917803008 / 104286224384），
+     * 不是固定常量；历史代码把它硬编码成单一值，与真机不同构。
+     * 该表由探针/调用方注入当次真机采集值；为空时回退到系统属性或历史默认值。
+     * 生产签名链路默认不注入（保持既有行为），只在同源回放时填充。
+     */
+    private static volatile java.util.Map<Integer, String> deviceInfoOverrides =
+            new java.util.concurrent.ConcurrentHashMap<Integer, String>();
+
+    /** 注入/清空真机采集的 DeviceInfo 值；传入 null 或空 map 表示清空回退默认。 */
+    public static void setDeviceInfoOverrides(java.util.Map<Integer, String> overrides) {
+        deviceInfoOverrides = (overrides == null || overrides.isEmpty())
+                ? new java.util.concurrent.ConcurrentHashMap<Integer, String>()
+                : new java.util.concurrent.ConcurrentHashMap<Integer, String>(overrides);
+    }
+
+    /** 读取某个 cmd 的真机覆盖值；无覆盖返回 null。 */
+    private static String overrideOf(int cmd) {
+        String v = deviceInfoOverrides.get(cmd);
+        return v == null ? null : v;
+    }
+
+    /** 只读诊断：返回当前 DeviceInfo 值（含覆盖优先级），供离线回归验证还原逻辑。 */
+    public static String deviceInfoValueForTest(int cmd) {
+        return deviceInfoString(cmd);
+    }
+
+    /**
+     * 从真机采集 JSON 载入 DeviceInfo 覆盖表（同源回放用）。
+     * 支持两种结构：
+     *   - 顶层数组：{"events":[{"t":"S","cmd":146,"len":12,"val":"104286224384"}, ...]}
+     *   - 顶层 strHits：{"strHits":{"cmd146":1,...},"events":[...]}（以 events 为准）
+     * 只取 t=S 且 val 非空的事件；同一 cmd 取最后一个（真机采集按时间顺序，后者为当次值）。
+     * 用 fastjson 解析（工程已有依赖），不引入新依赖。
+     */
+    public static int loadDeviceInfoOverrides(String jsonPath) {
+        try {
+            String text = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get(jsonPath)), java.nio.charset.StandardCharsets.UTF_8);
+            com.alibaba.fastjson.JSONObject obj = com.alibaba.fastjson.JSON.parseObject(text);
+            com.alibaba.fastjson.JSONArray events = obj.getJSONArray("events");
+            if (events == null) return 0;
+            java.util.Map<Integer, String> loaded = new java.util.HashMap<Integer, String>();
+            int spCount = 0;
+            for (int i = 0; i < events.size(); i++) {
+                com.alibaba.fastjson.JSONObject e = events.getJSONObject(i);
+                // DeviceInfoCapturer 的 cmd 值
+                Integer cmd = e.getInteger("cmd");
+                String val = e.getString("val");
+                if (cmd != null && val != null && !val.isEmpty()) {
+                    loaded.put(cmd, val);   // 后者覆盖前者
+                }
+                // SharedPreferences 值（t=SP 或 key 形如 SP:xxx）——真机 SG 初始化期读取，
+                // unidbg 默认全空；一并还原，避免只补 cmd 而漏掉 SP 设备态。
+                String type = e.getString("t");
+                String key = e.getString("key");
+                if ("SP".equals(type) && key != null && val != null && !val.isEmpty()) {
+                    SP_STORE.put(key, val);
+                    spCount++;
+                }
+            }
+            setDeviceInfoOverrides(loaded);
+            if (Boolean.getBoolean("sg.trace.deviceinfo")) {
+                System.out.println("[DEVINFO_OVERRIDE] loaded " + loaded.size()
+                        + " cmds + " + spCount + " SP values from " + jsonPath);
+            }
+            return loaded.size();
+        } catch (Exception ex) {
+            if (Boolean.getBoolean("sg.trace.deviceinfo")) {
+                System.out.println("[DEVINFO_OVERRIDE] load failed: " + ex.getMessage());
+            }
+            return -1;
+        }
+    }
+
     private static volatile com.github.unidbg.AndroidEmulator emulator;
     private static volatile DvmObject<?> sensorListener;
     private static final java.util.Map<String, DvmObject<?>> requestStListeners =
@@ -54,6 +133,164 @@ public class TaobaoJni extends AbstractJni {
 
     /** 只读探针回调：默认 null，不影响生产签名行为。 */
     public static volatile java.util.function.BiConsumer<String, String> PROBE_MAP_PUT;
+
+    // ===== 续七十一：按真机 x-sgext 全链路采集结果在 unidbg 模拟信息来源 =====
+    // 真机 trace: target/sgext-article-chain.json
+    //   SP:      SPUtility2.readFromSPUnified("LOCAL_DEVICE_INFO",
+    //              "982c1b269b8e023e5aede2421cbf9c48", null) -> UTDID
+    //   DEVCMD:  DeviceInfoCapturer.doCommandForString:
+    //              122=com.taobao.taobao, 123=10.69.0, 135=UTDID,
+    //              146=104212074496, 104=null, 109=null
+    //   SCREEN:  cmd14=1080x2210（冷启动期 Display 读取，70102 窗口内不再调用）
+    //   NONCE:   java.security.SecureRandom.nextBytes(byte[16]) × 7
+    //   TIME:    native clock_gettime(CLOCK_MONOTONIC) / gettimeofday + Java currentTimeMillis
+    //   FILES:   sgFile.lock / rt_storage.lock / SG_INNER_DATA_AVMP / .cd78eccde0 / SGMANAGER_DATA2
+    // 默认关闭（-Dsg.article.sources=true 开启），保证既有回归基线可 A/B 对照。
+    private static volatile boolean articleSourcesEnabled =
+            Boolean.getBoolean("sg.article.sources");
+    /** 真机返回 Java null 的 DeviceInfoCapturer cmd（不能与空串混同）。 */
+    private static final java.util.Set<Integer> ARTICLE_NULL_CMDS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.Map<String, String> ARTICLE_SOURCE_META =
+            new java.util.concurrent.ConcurrentHashMap<String, String>();
+    private static final java.util.concurrent.atomic.AtomicInteger ARTICLE_NONCE_CALLS =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger ARTICLE_SP_LOCAL_HITS =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final String ARTICLE_LOCAL_DEVICE_INFO_KEY =
+            "982c1b269b8e023e5aede2421cbf9c48";
+    private static final String ARTICLE_CMD146_DEFAULT = "104212074496";
+    private static volatile java.util.Random articleNonceRandom;
+
+    /** 从真机全链路采集 JSON 装载 x-sgext 信息来源，在 unidbg JNI 层逐项模拟。 */
+    public static int loadArticleChainSources(String jsonPath) {
+        articleSourcesEnabled = true;
+        ARTICLE_NULL_CMDS.clear();
+        ARTICLE_NONCE_CALLS.set(0);
+        ARTICLE_SP_LOCAL_HITS.set(0);
+        int loaded = 0;
+        try {
+            if (jsonPath == null || jsonPath.trim().isEmpty()
+                    || !java.nio.file.Files.isRegularFile(java.nio.file.Paths.get(jsonPath))) {
+                ARTICLE_SOURCE_META.put("SRC_JSON", "<inline>");
+                initArticleNonceRandom();
+                return 0;
+            }
+            String text = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get(jsonPath)), java.nio.charset.StandardCharsets.UTF_8);
+            com.alibaba.fastjson.JSONObject obj = com.alibaba.fastjson.JSON.parseObject(text);
+            com.alibaba.fastjson.JSONArray events = obj.getJSONArray("events");
+            java.util.Map<Integer, String> cmds = new java.util.HashMap<Integer, String>();
+            java.util.Set<String> opened = new java.util.TreeSet<String>();
+            int nonces = 0;
+            if (events != null) {
+                for (int i = 0; i < events.size(); i++) {
+                    com.alibaba.fastjson.JSONObject e = events.getJSONObject(i);
+                    String tag = e.getString("tag");
+                    com.alibaba.fastjson.JSONArray args = e.getJSONArray("args");
+                    String ret = e.getString("ret");
+                    if ("SP".equals(tag) && args != null && args.size() >= 2 && ret != null) {
+                        String group = args.getString(0);
+                        String key = args.getString(1);
+                        if (key != null && !key.isEmpty() && !"null".equals(ret)) {
+                            SP_STORE.put(key, ret);
+                            if ("LOCAL_DEVICE_INFO".equals(group)) {
+                                ARTICLE_SOURCE_META.put("SP_LOCAL_DEVICE_INFO", key + " -> " + ret);
+                                deviceUtdid = ret;
+                                deviceMac = resolveMac(ret);
+                            }
+                            loaded++;
+                        }
+                    } else if ("DEVCMD".equals(tag) && args != null && args.size() >= 1) {
+                        try {
+                            int cmd = Integer.parseInt(args.getString(0));
+                            if (ret == null || "null".equals(ret)) {
+                                ARTICLE_NULL_CMDS.add(cmd);
+                            } else {
+                                cmds.put(cmd, ret);
+                            }
+                            loaded++;
+                        } catch (NumberFormatException ignored) { }
+                    } else if ("NONCE".equals(tag)) {
+                        nonces++;
+                    } else if ("OPEN".equals(tag) && e.getString("path") != null) {
+                        String p = e.getString("path");
+                        if (p.startsWith("/data/user/0/com.taobao.taobao/")) opened.add(p);
+                    }
+                }
+            }
+            setDeviceInfoOverrides(cmds);
+            ARTICLE_SOURCE_META.put("DEVCMD", cmds.toString());
+            ARTICLE_SOURCE_META.put("DEVCMD_NULL", ARTICLE_NULL_CMDS.toString());
+            ARTICLE_SOURCE_META.put("NONCE_COUNT", String.valueOf(nonces));
+            ARTICLE_SOURCE_META.put("STATE_FILES", String.valueOf(opened.size()));
+            ARTICLE_SOURCE_META.put("SRC_JSON", jsonPath == null ? "<inline>" : jsonPath);
+            initArticleNonceRandom();
+            if (Boolean.getBoolean("sg.trace.article.sources")) {
+                System.out.println("[ARTICLE_SRC] loaded=" + loaded + " SP_LOCAL="
+                        + ARTICLE_SOURCE_META.get("SP_LOCAL_DEVICE_INFO")
+                        + " DEVCMD=" + ARTICLE_SOURCE_META.get("DEVCMD")
+                        + " NULL=" + ARTICLE_SOURCE_META.get("DEVCMD_NULL")
+                        + " NONCE=" + nonces);
+            }
+        } catch (Throwable t) {
+            System.out.println("[ARTICLE_SRC] load failed: " + t);
+            initArticleNonceRandom();
+            return -1;
+        }
+        return loaded;
+    }
+
+    private static synchronized void initArticleNonceRandom() {
+        String seed = System.getProperty("sg.fixed.random.seed", "0x12345678");
+        long v;
+        try { v = Long.decode(seed); } catch (NumberFormatException e) { v = seed.hashCode(); }
+        articleNonceRandom = new java.util.Random(v ^ 0x53654758L);
+    }
+
+    /** 诊断：导出本轮模拟的 x-sgext 来源命中计数。 */
+    public static java.util.Map<String, Object> articleSourceStatus() {
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<String, Object>();
+        out.put("enabled", articleSourcesEnabled);
+        out.put("spLocalDeviceInfoHits", ARTICLE_SP_LOCAL_HITS.get());
+        out.put("secureRandomNextBytesCalls", ARTICLE_NONCE_CALLS.get());
+        out.put("meta", new java.util.LinkedHashMap<String, String>(ARTICLE_SOURCE_META));
+        return out;
+    }
+
+    /** 模拟真机 java.security.SecureRandom.nextBytes(byte[16]) 的确定性加密 nonce。 */
+    private static void simulateSecureRandomNextBytes(DvmObject<?> arrayArg) {
+        ARTICLE_NONCE_CALLS.incrementAndGet();
+        if (arrayArg == null) return;
+        byte[] out = bytesArg(arrayArg);
+        if (out == null || out.length == 0) return;
+        java.util.Random r;
+        synchronized (TaobaoJni.class) {
+            if (articleNonceRandom == null) initArticleNonceRandom();
+            r = articleNonceRandom;
+        }
+        // 每次调用独立派生，避免不同请求复用同一段 nonce；固定种子下可复现。
+        java.util.Random call = new java.util.Random(r.nextLong()
+                ^ (ARTICLE_NONCE_CALLS.get() * 0x9E3779B97F4A7C15L));
+        byte[] nonce = new byte[out.length];
+        call.nextBytes(nonce);
+        if (arrayArg instanceof ByteArray) {
+            ((ByteArray) arrayArg).setData(0, nonce);
+        } else {
+            System.arraycopy(nonce, 0, out, 0, out.length);
+        }
+        if (Boolean.getBoolean("sg.trace.article.sources")) {
+            StringBuilder hex = new StringBuilder();
+            for (int i = 0; i < Math.min(8, nonce.length); i++) {
+                hex.append(String.format("%02x", nonce[i] & 0xff));
+            }
+            System.out.println("[ARTICLE_SRC] SecureRandom.nextBytes#" + ARTICLE_NONCE_CALLS.get()
+                    + " len=" + out.length + " head=" + hex);
+        }
+    }
+
+    /** SecException 构造探针：传入 code，回调内可读 native LR/栈回溯定位错误码组装点。 */
+    public static volatile java.util.function.IntConsumer SEC_EXCEPTION_PROBE;
 
     public static void setEmulator(com.github.unidbg.AndroidEmulator emu) {
         emulator = emu;
@@ -71,7 +308,7 @@ public class TaobaoJni extends AbstractJni {
             log.debug("SENSOR dispatch listener={}", listener.getObjectType().getName());
             for (int i = 0; i < 100; i++) {
                 java.util.Map<String, Object> m = new java.util.HashMap<String, Object>();
-                m.put("timestamp", System.nanoTime());
+                m.put("timestamp", wallTimeNanos());
                 m.put("accuracy", 3);
                 m.put("sensor", sensor);
                 DvmObject<?> event = eventCls.newObject(m);
@@ -176,15 +413,44 @@ public class TaobaoJni extends AbstractJni {
      * DeviceInfoCapturer.doCommandForString 命令号表（来源：libsgmain.so 内
      * classes.dex jadx 反编译 DeviceInfoCapturer.java / C0113 / C0114 / C0119 / C0120）。
      */
+    /** 真机冷启动抓到的 DeviceInfoCapturer 独有 cmd 语义值（target/devinfo-real-coldstart.json）。 */
+    private static String realDeviceInfoValue(int cmd) {
+        switch (cmd) {
+            case 0:   return "";                                  // 真机 len=0
+            case 21:  return deviceVersion;                        // 真机 = 版本名 10.69.0
+            case 23:  return deviceUtdid;                          // 真机 = UTDID
+            case 104: return "";                                  // 真机 len=0
+            case 109: return "";                                  // 真机 len=0
+            case 146: return System.getProperty("sg.deviceinfo.cmd146",
+                    articleSourcesEnabled ? ARTICLE_CMD146_DEFAULT : "104468217856");
+            default:  return null;                                // 未覆盖的 cmd 走原逻辑
+        }
+    }
+
     private static String deviceInfoString(int cmd) {
+        traceDevCmd(cmd);
         if (Boolean.getBoolean("sg.trace.deviceinfo")) {
             System.out.println("[DEVINFO_STR] cmd=" + cmd);
+        }
+        // 优先级 1：当次真机采集覆盖值（同源回放时由 probe 注入；生产默认空表）。
+        String injected = overrideOf(cmd);
+        if (injected != null) return injected;
+        // 优先级 1b：续七十一真机全链路语义——104/109 返回 Java null，不是空串。
+        if (articleSourcesEnabled && ARTICLE_NULL_CMDS.contains(cmd)) return null;
+        // 优先级 2：诊断开关，按真机冷启动抓到的语义值覆盖 6 个采集 cmd。
+        // 默认关闭，仅 -Dsg.deviceinfo.real-values=true 生效；值为真机同源，不含签名产物。
+        if (Boolean.getBoolean("sg.deviceinfo.real-values")) {
+            String real = realDeviceInfoValue(cmd);
+            if (real != null) return real;
         }
         if (Boolean.getBoolean("sg.pad.deviceinfo") && cmd >= 0 && cmd <= 36) {
             return repeat('X', 200);
         }
         switch (cmd) {
-            case 0:    return "1";
+            // 真机冷启动实测（tools/probe_devinfo_remote.py, devinfo-real-coldstart.json）：
+            // cmd0 len=0 空串；cmd21 len=7 版本名；cmd23 len=24 UTDID；cmd104/109 len=0 空串。
+            // 旧版 cmd0="1"/cmd21="CN"/cmd23="1" 与真机不同构，已按 ground truth 修正。
+            case 0:    return "";
             case 1:    return "1";
             case 2:    return devicePackage;
             case 3:    return deviceVersion;
@@ -197,27 +463,34 @@ public class TaobaoJni extends AbstractJni {
             case 11:   return buildBrand;
             case 12:   return buildModel;
             case 13:   return buildOs;
-            case 14:   return "1080x1920";
+            // x-sgext 字段包含分辨率（看雪 292631）：真机 riskControlInfo.screenSize=1080x2210，
+            // 旧硬编码 1080x1920 会让 SG native 采集的指纹 A 与真机不一致。
+            case 14:   return System.getProperty("sg.deviceinfo.screen", "1080x2210");
             case 15:   return "420";
             case 16:   return "1";
             case 17:   return "google";
             case 18:   return "qcom";
             case 19:   return "arm64-v8a";
             case 20:   return "zh_CN";
-            case 21:   return "CN";
+            case 21:   return deviceVersion;   // 真机 = 版本名 10.69.0（原 "CN" 错误）
             case 22:   return "WIFI";
-            case 23:   return "1";
+            case 23:   return deviceUtdid;     // 真机 = UTDID（原 "1" 错误）
             case 24:   return "0";
             case 26:   return "1";
             case 29:   return deviceUtdid;
             case 36:   return devicePackage;
+            case 104:  return "";              // 真机 len=0
+            case 109:  return "";              // 真机 len=0
             case 121:  return "";
             case 122:  return devicePackage;
             case 123:  return deviceVersion;
             case 126:  return "";
             case 130:  return deviceAndroidId;
             case 135:  return deviceUtdid;
-            case 146:  return "0";
+            // cmd146: 真机冷启动实测为 12 位数字串，但每次冷启动都不同（动态值），
+            // 不是固定常量。优先级：注入值 > 系统属性 sg.deviceinfo.cmd146 > 历史默认。
+            case 146:  return System.getProperty("sg.deviceinfo.cmd146",
+                    articleSourcesEnabled ? ARTICLE_CMD146_DEFAULT : "104468217856");
             case 147:  return "";
             default:   return "";
         }
@@ -226,7 +499,26 @@ public class TaobaoJni extends AbstractJni {
     private static final String DEVICE_INFO_SIG =
             "com/taobao/wireless/security/adapter/datacollection/DeviceInfoCapturer->doCommandForString(I)Ljava/lang/String;";
 
+    /** 真机 cmd104/109 返回 Java null，需保留 null 而非转成空串。 */
+    private static DvmObject<?> deviceInfoObject(BaseVM vm, int cmd) {
+        String v = deviceInfoString(cmd);
+        return v == null ? null : new StringObject(vm, v);
+    }
+
+    /** SPUtility2.readFromSPUnified 模拟：真机 LOCAL_DEVICE_INFO 缓存保存当前设备 UTDID。 */
+    private static String spUnifiedValue(String key) {
+        String v = SP_STORE.getOrDefault(key, "");
+        if (v.isEmpty() && articleSourcesEnabled && ARTICLE_LOCAL_DEVICE_INFO_KEY.equals(key)) {
+            v = deviceUtdid == null ? "" : deviceUtdid;
+        }
+        if (!v.isEmpty() && ARTICLE_LOCAL_DEVICE_INFO_KEY.equals(key)) {
+            ARTICLE_SP_LOCAL_HITS.incrementAndGet();
+        }
+        return v;
+    }
+
     private static <T> T traceMissing(String signature, T value) {
+        if (callLogEnabled) bump(MISS_LOG, signature);
         if (Boolean.getBoolean("sg.jni.missing")) log.info("MISS {}", signature);
         return value;
     }
@@ -234,8 +526,63 @@ public class TaobaoJni extends AbstractJni {
     /** 探针：只在实际调用前后打开，避免全量日志淹没。 */
     public static volatile boolean traceJni = false;
 
+    /**
+     * Native 调用日志收集器（还原辅助）：记录本次 JVM 内所有被 JNI 层处理的方法签名与
+     * DeviceInfo 命令号的出现次数。默认关闭（-Dsg.calllog=true 开启），不影响生产签名。
+     * 用途：跑一次纯本地 70102 签名后 dump，得到"哪些 native 回调被消费、哪些是 MISS"清单，
+     * 作为把占位回调替换为真机同构还原的依据。
+     */
+    private static final java.util.Map<String, java.util.concurrent.atomic.AtomicInteger> CALL_LOG =
+            new java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>();
+    private static final java.util.Map<String, java.util.concurrent.atomic.AtomicInteger> MISS_LOG =
+            new java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>();
+    private static final java.util.Map<String, java.util.concurrent.atomic.AtomicInteger> DEVCMD_LOG =
+            new java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>();
+    private static volatile boolean callLogEnabled = Boolean.getBoolean("sg.calllog");
+
+    private static void bump(java.util.Map<String, java.util.concurrent.atomic.AtomicInteger> m, String key) {
+        java.util.concurrent.atomic.AtomicInteger c = m.get(key);
+        if (c == null) {
+            c = new java.util.concurrent.atomic.AtomicInteger(0);
+            java.util.concurrent.atomic.AtomicInteger prev = m.putIfAbsent(key, c);
+            if (prev != null) c = prev;
+        }
+        c.incrementAndGet();
+    }
+
     private static void traceCall(String signature) {
+        if (callLogEnabled) bump(CALL_LOG, signature);
         if (traceJni) System.out.println("[JNI] " + signature);
+    }
+
+    /** 由 DeviceInfoCapturer 回调记录命令号调用次数。 */
+    private static void traceDevCmd(int cmd) {
+        if (callLogEnabled) bump(DEVCMD_LOG, String.valueOf(cmd));
+    }
+
+    /** 导出 native 调用日志（JSON 字符串）；未开启时返回空对象。 */
+    public static String dumpCallLog() {
+        com.alibaba.fastjson.JSONObject out = new com.alibaba.fastjson.JSONObject();
+        out.put("enabled", callLogEnabled);
+        out.put("jniCalls", sortedMap(CALL_LOG));
+        out.put("deviceInfoCmds", sortedMap(DEVCMD_LOG));
+        out.put("missMethods", sortedMap(MISS_LOG));
+        if (articleSourcesEnabled) out.put("articleSources", articleSourceStatus());
+        return out.toJSONString();
+    }
+
+    private static java.util.Map<String, Integer> sortedMap(
+            java.util.Map<String, java.util.concurrent.atomic.AtomicInteger> src) {
+        java.util.Map<String, Integer> out = new java.util.TreeMap<String, Integer>();
+        for (java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicInteger> e : src.entrySet()) {
+            out.put(e.getKey(), e.getValue().get());
+        }
+        return out;
+    }
+
+    /** 清空调用日志（探针间隔离用）。 */
+    public static void clearCallLog() {
+        CALL_LOG.clear(); MISS_LOG.clear(); DEVCMD_LOG.clear();
     }
 
     @Override
@@ -244,6 +591,14 @@ public class TaobaoJni extends AbstractJni {
             case "com/alibaba/wireless/security/open/SecException-><init>(Ljava/lang/String;I)V":
             case "com/alibaba/wireless/security/open/SecException-><init>(Ljava/lang/String;II)V":
                 // native 构造异常对象（错误路径缓存或上报用），返回空实例
+                int seCode = vaList.getIntArg(1);
+                if (Boolean.getBoolean("sg.trace.jni")) {
+                    System.out.println("[SG_SECEX] " + signature + " msg=" + stringArg(vaList.getObjectArg(0))
+                            + " code=" + seCode);
+                }
+                if (SEC_EXCEPTION_PROBE != null) {
+                    try { SEC_EXCEPTION_PROBE.accept(seCode); } catch (Throwable ignored) { }
+                }
                 return vm.resolveClass("com/alibaba/wireless/security/open/SecException").newObject(null);
             case "java/lang/Integer-><init>(I)V":
                 return DvmInteger.valueOf(vm, vaList.getIntArg(0));
@@ -272,6 +627,14 @@ public class TaobaoJni extends AbstractJni {
     public DvmObject<?> newObject(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
         switch (signature) {
             case "com/alibaba/wireless/security/open/SecException-><init>(Ljava/lang/String;I)V":
+                int seCodeV = varArg.getIntArg(1);
+                if (Boolean.getBoolean("sg.trace.jni")) {
+                    System.out.println("[SG_SECEX] " + signature + " msg=" + stringArg(varArg.getObjectArg(0))
+                            + " code=" + seCodeV);
+                }
+                if (SEC_EXCEPTION_PROBE != null) {
+                    try { SEC_EXCEPTION_PROBE.accept(seCodeV); } catch (Throwable ignored) { }
+                }
                 return vm.resolveClass("com/alibaba/wireless/security/open/SecException").newObject(null);
             case "java/lang/Integer-><init>(I)V":
                 return DvmInteger.valueOf(vm, varArg.getIntArg(0));
@@ -358,6 +721,10 @@ public class TaobaoJni extends AbstractJni {
                 return new StringObject(vm, buildOs);
             case "android/os/Build$VERSION->INCREMENTAL:Ljava/lang/String;":
                 return new StringObject(vm, "V14.0.5.0.TKQCNXM");
+            case "com/taobao/android/tiga/TigaJniBridge$TIGACommonChangingType->kTGCTExperimental:Lcom/taobao/android/tiga/TigaJniBridge$TIGACommonChangingType;":
+                // 真机初始化期 Singleton 读取的 TIGA 枚举常量；未匹配时 SG 初始化中断。
+                return vm.resolveClass("com/taobao/android/tiga/TigaJniBridge$TIGACommonChangingType")
+                        .newObject("kTGCTExperimental");
             default:
                 return traceMissing(signature, super.getStaticObjectField(vm, dvmClass, signature));
         }
@@ -365,6 +732,10 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public DvmObject callStaticObjectMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
+        // 真机初始化期：InetAddress.getByAddress(String, byte[], int) 静态回调
+        if (GET_BY_ADDRESS_SIG.equals(signature)) {
+            return initPhaseCallback(vm, null, signature, bytesArg(varArg.getObjectArg(1)));
+        }
         if (signature.contains("edgecomputing/ProxyUtil->getProxyInstance")) {
             DvmObject<?> a0 = varArg.getObjectArg(0);
             String cn = a0 == null ? "" : String.valueOf(a0.getValue());
@@ -403,7 +774,12 @@ public class TaobaoJni extends AbstractJni {
             return new StringObject(vm, "");
         }
         if ("com/taobao/wireless/security/adapter/common/SPUtility2->readSS(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
-            return new StringObject(vm, "");
+            String key = varArg.getObjectArg(1) == null ? "" : String.valueOf(varArg.getObjectArg(1).getValue());
+            String stored = SP_STORE.get(key);
+            if (Boolean.getBoolean("sg.trace.jni")) {
+                System.out.println("[SG_READSS] key=" + key + " -> " + (stored == null ? "<null>" : "len=" + stored.length()));
+            }
+            return new StringObject(vm, stored == null ? "" : stored);
         }
         if ("android/provider/Settings$System->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;".equals(signature)
                 || "android/provider/Settings$Secure->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
@@ -454,7 +830,7 @@ public class TaobaoJni extends AbstractJni {
             return new ApplicationInfo(vm);
         }
         if ("com/alibaba/one/android/inner/DeviceInfoCapturer->doCommandForString(I)Ljava/lang/String;".equals(signature)) {
-            return new StringObject(vm, deviceInfoString(varArg.getIntArg(0)));
+            return deviceInfoObject(vm, varArg.getIntArg(0));
         }
         if ("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->sendReportBridgeHttps(Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
             java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
@@ -481,7 +857,7 @@ public class TaobaoJni extends AbstractJni {
             return vm.resolveClass("android/net/Uri").newObject(stringArg(varArg.getObjectArg(0)));
         }
         if ("com/alibaba/one/android/inner/DeviceInfoCapturerFull->doCommandForString(I)Ljava/lang/String;".equals(signature)) {
-            return new StringObject(vm, deviceInfoString(varArg.getIntArg(0)));
+            return deviceInfoObject(vm, varArg.getIntArg(0));
         }
         // 设备信息采集：按 libsgmain 插件 dex 的命令号表返回真实语义值
         if (DEVICE_INFO_SIG.equals(signature)) {
@@ -490,13 +866,13 @@ public class TaobaoJni extends AbstractJni {
             if (Boolean.getBoolean("sg.trace.jni")) {
                 System.out.println("[SG_DEV] cmd=" + cmd + " -> " + v);
             }
-            return new StringObject(vm, v);
+            return v == null ? null : new StringObject(vm, v);
         }
-        // SPUtility2 SharedPreferences 读（C0113.m360 昵称缓存走这条）
+        // SPUtility2 SharedPreferences 读（续七十一：真机设备 id 来自 LOCAL_DEVICE_INFO）
         if ("com/taobao/wireless/security/adapter/common/SPUtility2->readFromSPUnified(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
             DvmObject<?> a1 = varArg.getObjectArg(1);
             String key = a1 == null ? "" : String.valueOf(a1.getValue());
-            String v = SP_STORE.getOrDefault(key, "");
+            String v = spUnifiedValue(key);
             if (Boolean.getBoolean("sg.trace.sp")) {
                 System.out.println("[SG_SP] readFromSPUnified key=" + key + " hit=" + (!v.isEmpty()));
             }
@@ -519,6 +895,10 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public DvmObject callStaticObjectMethodV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
+        // 真机初始化期：InetAddress.getByAddress(String, byte[], int) 静态回调
+        if (GET_BY_ADDRESS_SIG.equals(signature)) {
+            return initPhaseCallback(vm, null, signature, bytesArg(vaList.getObjectArg(1)));
+        }
         if (signature.contains("edgecomputing/ProxyUtil->getProxyInstance")) {
             DvmObject<?> a0 = vaList.getObjectArg(0);
             String cn = a0 == null ? "" : String.valueOf(a0.getValue());
@@ -543,10 +923,10 @@ public class TaobaoJni extends AbstractJni {
             // elapsedRealtime 语义是「自开机起的单调毫秒」，不能返回 epoch 墙上时钟。
             // SO 内用它做计时/超时/反调试判断，返回墙上时钟会得到错误结果。
             case "android/os/SystemClock->elapsedRealtime()J":
-                return DvmLong.valueOf(vm, System.nanoTime() / 1_000_000L);
+                return DvmLong.valueOf(vm, elapsedRealtime());
             case "com/taobao/wireless/security/adapter/common/SPUtility2->readFromSPUnified(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;":
                 DvmObject<?> spk = vaList.getObjectArg(1);
-                return new StringObject(vm, spk == null ? "" : SP_STORE.getOrDefault(String.valueOf(spk.getValue()), ""));
+                return new StringObject(vm, spUnifiedValue(spk == null ? "" : String.valueOf(spk.getValue())));
             default:
                 if (signature.startsWith("com/alibaba/one/android/sdk/OneMain->play(IIILjava/lang/Object;)Ljava/lang/Object;")) {
                     if (Boolean.getBoolean("sg.trace.jni")) {
@@ -560,7 +940,12 @@ public class TaobaoJni extends AbstractJni {
                     return null;
                 }
                 if ("com/taobao/wireless/security/adapter/common/SPUtility2->readSS(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
-                    return new StringObject(vm, "");
+                    String key = vaList.getObjectArg(1) == null ? "" : String.valueOf(vaList.getObjectArg(1).getValue());
+                    String stored = SP_STORE.get(key);
+                    if (Boolean.getBoolean("sg.trace.jni")) {
+                        System.out.println("[SG_READSS] key=" + key + " -> " + (stored == null ? "<null>" : "len=" + stored.length()));
+                    }
+                    return new StringObject(vm, stored == null ? "" : stored);
                 }
                 if ("android/provider/Settings$System->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;".equals(signature)
                         || "android/provider/Settings$Secure->getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;".equals(signature)) {
@@ -593,7 +978,7 @@ public class TaobaoJni extends AbstractJni {
                     return new ApplicationInfo(vm);
                 }
                 if ("com/alibaba/one/android/inner/DeviceInfoCapturer->doCommandForString(I)Ljava/lang/String;".equals(signature)) {
-                    return new StringObject(vm, deviceInfoString(vaList.getIntArg(0)));
+                    return deviceInfoObject(vm, vaList.getIntArg(0));
                 }
                 if ("com/taobao/wireless/security/adapter/datareport/DataReportJniBridge->sendReportBridgeHttps(Ljava/lang/String;Ljava/lang/String;[B)Ljava/lang/String;".equals(signature)) {
                     java.util.Map<String, String> headers = new java.util.LinkedHashMap<String, String>();
@@ -617,7 +1002,7 @@ public class TaobaoJni extends AbstractJni {
                             stringArg(vaList.getObjectArg(0)), headers, bytesArg(vaList.getObjectArg(3))));
                 }
                 if ("com/alibaba/one/android/inner/DeviceInfoCapturerFull->doCommandForString(I)Ljava/lang/String;".equals(signature)) {
-                    return new StringObject(vm, deviceInfoString(vaList.getIntArg(0)));
+                    return deviceInfoObject(vm, vaList.getIntArg(0));
                 }
                 if (DEVICE_INFO_SIG.equals(signature)) {
                     int cmd = vaList.getIntArg(0);
@@ -625,7 +1010,7 @@ public class TaobaoJni extends AbstractJni {
                     if (Boolean.getBoolean("sg.trace.jni")) {
                         System.out.println("[SG_DEV_V] cmd=" + cmd + " -> " + v);
                     }
-                    return new StringObject(vm, v);
+                    return v == null ? null : new StringObject(vm, v);
                 }
                 return traceMissing(signature, super.callStaticObjectMethodV(vm, dvmClass, signature, vaList));
         }
@@ -650,10 +1035,36 @@ public class TaobaoJni extends AbstractJni {
     public static final String BUILD_ID = "OPM1.171019.011";
     public static final String BUILD_DISPLAY = "OPM1.171019.011";
 
+    /** 看雪 293456 思路：固定 wall clock / 单调时钟，保证 A/B trace 只差目标输入。 */
+    private static long wallTimeMillis() {
+        String fixed = System.getProperty("sg.fixed.time.ms", System.getenv("TAOBAO_WALL_TIME_MS"));
+        if (fixed != null && !fixed.isEmpty()) {
+            try { return Long.parseLong(fixed); } catch (NumberFormatException ignored) { }
+        }
+        return System.currentTimeMillis();
+    }
+
+    private static long wallTimeNanos() {
+        String fixed = System.getProperty("sg.fixed.time.ns", System.getenv("TAOBAO_WALL_TIME_NS"));
+        if (fixed != null && !fixed.isEmpty()) {
+            try { return Long.parseLong(fixed); } catch (NumberFormatException ignored) { }
+        }
+        return System.nanoTime();
+    }
+
+    /** 诊断开关：sg.clock.elapsed-fixed 固定 elapsedRealtime，验证 70102 非确定性是否源于单调时钟。 */
+    private static long elapsedRealtime() {
+        String fixed = System.getProperty("sg.clock.elapsed-fixed");
+        if (fixed != null && !fixed.isEmpty()) {
+            try { return Long.parseLong(fixed); } catch (NumberFormatException ignored) { }
+        }
+        return wallTimeNanos() / 1_000_000L;
+    }
+
     @Override
     public long callStaticLongMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
         if ("android/os/SystemClock->elapsedRealtime()J".equals(signature)) {
-            return System.nanoTime() / 1_000_000L;
+            return elapsedRealtime();
         }
         return traceMissing(signature, super.callStaticLongMethod(vm, dvmClass, signature, varArg));
     }
@@ -661,18 +1072,30 @@ public class TaobaoJni extends AbstractJni {
     @Override
     public long callStaticLongMethodV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
         if ("android/os/SystemClock->elapsedRealtime()J".equals(signature)) {
-            return System.nanoTime() / 1_000_000L;
+            return elapsedRealtime();
         }
         return traceMissing(signature, super.callStaticLongMethodV(vm, dvmClass, signature, vaList));
     }
 
     @Override
     public boolean callStaticBooleanMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
+        if (signature.contains("HttpClientUtils->downloadFile")) {
+            if (Boolean.getBoolean("sg.trace.jni")) System.out.println("[SG_DL] static downloadFile -> true");
+            return true;
+        }
         if ("com/taobao/wireless/security/adapter/common/SPUtility2->writeSS(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z".equals(signature)) {
             return true;
         }
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false; // 监控/全链路采集开关：模拟环境统一关闭
+        }
+        if (signature.contains("ABGlobal->isFeatureOpened")) {
+            boolean value = Boolean.parseBoolean(System.getProperty("sg.ab.feature", "true"));
+            if (Boolean.getBoolean("sg.trace.jni")) {
+                System.out.println("[SG_AB] isFeatureOpened arg1=" + stringArg(varArg.getObjectArg(1))
+                        + " -> " + value);
+            }
+            return value;
         }
         if ("com/taobao/wireless/security/adapter/common/SPUtility2->saveToSPUnified(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Z".equals(signature)) {
             DvmObject<?> k = varArg.getObjectArg(1), v = varArg.getObjectArg(2);
@@ -686,11 +1109,23 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public boolean callStaticBooleanMethodV(BaseVM vm, DvmClass dvmClass, String signature, VaList vaList) {
+        if (signature.contains("HttpClientUtils->downloadFile")) {
+            if (Boolean.getBoolean("sg.trace.jni")) System.out.println("[SG_DL] static downloadFileV -> true");
+            return true;
+        }
         if ("com/taobao/wireless/security/adapter/common/SPUtility2->writeSS(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z".equals(signature)) {
             return true;
         }
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false;
+        }
+        if (signature.contains("ABGlobal->isFeatureOpened")) {
+            boolean value = Boolean.parseBoolean(System.getProperty("sg.ab.feature", "true"));
+            if (Boolean.getBoolean("sg.trace.jni")) {
+                System.out.println("[SG_AB] isFeatureOpenedV arg1=" + stringArg(vaList.getObjectArg(1))
+                        + " -> " + value);
+            }
+            return value;
         }
         if (signature.contains("checkSelfPermission") || signature.contains("checkCallingOrSelfPermission")) {
             return true;
@@ -712,6 +1147,14 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public boolean callBooleanMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
+        // SG worker 线程下载配置/插件；super 实现会抛 UnsupportedOperationException 杀死线程，
+        // 导致 UMID onUpdated 回调链中断。这里吞掉并报告成功，让回调链继续。
+        if (signature.contains("HttpClientUtils->downloadFile")) {
+            if (Boolean.getBoolean("sg.trace.jni")) {
+                System.out.println("[SG_DL] downloadFile -> true (signature=" + signature + ")");
+            }
+            return true;
+        }
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false;
         }
@@ -749,6 +1192,12 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public boolean callBooleanMethodV(BaseVM vm, DvmObject dvmObject, String signature, VaList vaList) {
+        if (signature.contains("HttpClientUtils->downloadFile")) {
+            if (Boolean.getBoolean("sg.trace.jni")) {
+                System.out.println("[SG_DL] downloadFileV -> true");
+            }
+            return true;
+        }
         if (signature.startsWith("com/alibaba/wireless/security/framework/ApmMonitorAdapter->")) {
             return false;
         }
@@ -894,6 +1343,11 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public void callVoidMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
+        if (articleSourcesEnabled
+                && "java/security/SecureRandom->nextBytes([B)V".equals(signature)) {
+            simulateSecureRandomNextBytes(varArg.getObjectArg(0));
+            return;
+        }
         if ("com/taobao/dp/util/CallbackHelper->onUpdated(IILjava/lang/String;)V".equals(signature)) {
             captureUmid(varArg.getIntArg(1), varArg.getObjectArg(2));
             return;
@@ -905,6 +1359,11 @@ public class TaobaoJni extends AbstractJni {
 
     @Override
     public void callVoidMethodV(BaseVM vm, DvmObject dvmObject, String signature, VaList vaList) {
+        if (articleSourcesEnabled
+                && "java/security/SecureRandom->nextBytes([B)V".equals(signature)) {
+            simulateSecureRandomNextBytes(vaList.getObjectArg(0));
+            return;
+        }
         if ("com/taobao/dp/util/CallbackHelper->onUpdated(IILjava/lang/String;)V".equals(signature)) {
             captureUmid(vaList.getIntArg(1), vaList.getObjectArg(2));
             return;
@@ -923,6 +1382,83 @@ public class TaobaoJni extends AbstractJni {
         if (value instanceof ByteArray) return ((ByteArray) value).getValue();
         if (value != null && value.getValue() instanceof byte[]) return (byte[]) value.getValue();
         return new byte[0];
+    }
+
+    // ===== 真机冷启动初始化期 JNI 回调还原 =====
+    // 依据：tools/probe_jni_remote.py 采集的 target/real-jni-groundtruth.json
+    // （methods=1064 / calls=500）。其中 8 类方法在真机初始化期被 native 实际调用，
+    // 本地补环境 0 覆盖。它们来自 SPDY/TNET 网络库、java.net.InetAddress、反射框架，
+    // 不属于 70102 签名摘要的直接输入（本地签名期 MISS=0 已证明签名链路未触发），
+    // 但补全可让补环境与真机同构、消除潜在 MISS。返回值按真机 retRefs 语义还原：
+    //   getSSLMeta/getSSLPublicKey -> null（真机句柄 0x0）
+    //   commonCacheLoad           -> null（cache miss，真机多数为 0x0）
+    //   InetAddress.getAddress    -> 回传 getByAddress 包装进对象的 byte[]
+    //   getRawType/getGenericParameterTypes/getContextClassLoader -> 合理占位对象
+    private static final String GET_BY_ADDRESS_SIG =
+            "java/net/InetAddress->getByAddress(Ljava/lang/String;[BI)Ljava/net/InetAddress;";
+
+    /** 只读诊断：判定某签名是否属于真机初始化期回调还原集合（供离线回归验证）。 */
+    public static boolean isInitPhaseSignatureForTest(String signature) {
+        return GET_BY_ADDRESS_SIG.equals(signature) || isInitPhaseInstanceSignature(signature);
+    }
+
+    private static boolean isInitPhaseInstanceSignature(String signature) {
+        return signature.equals("java/net/InetAddress->getAddress()[B")
+                || signature.contains("getSSLMeta(")
+                || signature.contains("getSSLPublicKey(")
+                || signature.contains("commonCacheLoad(")
+                || signature.endsWith("->getRawType()Ljava/lang/reflect/Type;")
+                || signature.endsWith("->getGenericParameterTypes()[Ljava/lang/reflect/Type;")
+                || signature.endsWith("->getContextClassLoader()Ljava/lang/ClassLoader;")
+                // ClassLoader 链与反射成员查询（真机冷启动 ../reflect 高频调用）
+                || signature.endsWith("->getParent()Ljava/lang/ClassLoader;")
+                || signature.contains("getDeclaredMethod(")
+                || signature.contains("getDeclaredField(");
+    }
+
+    /**
+     * 初始化期回调统一还原。argBytes 仅 getByAddress 使用（native 传入的 IP 字节）。
+     * 调用方先用 isInitPhaseInstanceSignature / GET_BY_ADDRESS_SIG 判定命中。
+     */
+    private static DvmObject initPhaseCallback(BaseVM vm, DvmObject dvmObject,
+                                               String signature, byte[] argBytes) {
+        if (GET_BY_ADDRESS_SIG.equals(signature)) {
+            return vm.resolveClass("java/net/InetAddress").newObject(
+                    argBytes == null ? new byte[0] : argBytes);
+        }
+        if ("java/net/InetAddress->getAddress()[B".equals(signature)) {
+            Object v = dvmObject == null ? null : dvmObject.getValue();
+            return new ByteArray(vm, v instanceof byte[] ? (byte[]) v : new byte[0]);
+        }
+        if (signature.contains("getSSLMeta(") || signature.contains("getSSLPublicKey(")) {
+            return null;
+        }
+        if (signature.contains("commonCacheLoad(")) {
+            return null;
+        }
+        if (signature.endsWith("->getRawType()Ljava/lang/reflect/Type;")) {
+            return vm.resolveClass("java/lang/Class").newObject("java/lang/Object");
+        }
+        if (signature.endsWith("->getGenericParameterTypes()[Ljava/lang/reflect/Type;")) {
+            return new ArrayObject();
+        }
+        if (signature.endsWith("->getContextClassLoader()Ljava/lang/ClassLoader;")) {
+            return vm.resolveClass("java/lang/ClassLoader").newObject(null);
+        }
+        if (signature.endsWith("->getParent()Ljava/lang/ClassLoader;")) {
+            // 真机父加载器链：部分为空(0x0)、部分非空；统一返回 ClassLoader 占位，
+            // native 只判空/继续向上遍历，不会因非 null 改变签名摘要输入。
+            return vm.resolveClass("java/lang/ClassLoader").newObject(null);
+        }
+        if (signature.contains("getDeclaredMethod(")) {
+            return vm.resolveClass("java/lang/reflect/Method").newObject(null);
+        }
+        if (signature.contains("getDeclaredField(")) {
+            return vm.resolveClass("java/lang/reflect/Field").newObject(null);
+        }
+        // 兜底：调用方已用 isInitPhaseInstanceSignature / GET_BY_ADDRESS_SIG 判定命中，
+        // 正常不会走到这里；保守返回 null 让 native 自行降级，而不是抛异常中断签名。
+        return traceMissing(signature, (DvmObject) null);
     }
 
     @SuppressWarnings("unchecked")
@@ -1004,6 +1540,42 @@ public class TaobaoJni extends AbstractJni {
     // ===== SPUtility2 内存持久化（native 侧 SharedPreferences 桥）=====
     public static final java.util.Map<String, String> SP_STORE = new java.util.concurrent.ConcurrentHashMap<>();
 
+    static {
+        // 补环境排查开关：预置真机 SG 初始化期从 SharedPreferences 读取的设备态缓存 key。
+        // 真机冷启动 trace（tools/probe_sp_coldstart.py）显示这些 key 有值，unidbg 全空。
+        // 默认关闭，不影响生产行为。仅补环境缓存值，不注入任何签名字段。
+        String prime = System.getProperty("sg.sp.prime");
+        if (prime != null && !prime.isEmpty()) {
+            try {
+                String text = new String(java.nio.file.Files.readAllBytes(
+                        java.nio.file.Paths.get(prime)), java.nio.charset.StandardCharsets.UTF_8);
+                com.alibaba.fastjson.JSONArray arr = com.alibaba.fastjson.JSON.parseArray(text);
+                for (int i = 0; i < arr.size(); i++) {
+                    com.alibaba.fastjson.JSONObject o = arr.getJSONObject(i);
+                    String k = o.getString("key");
+                    String v = o.getString("val");
+                    if (k != null && v != null && !v.isEmpty()) {
+                        SP_STORE.put(k, v);
+                        System.out.println("[SG_SP_PRIME] " + k + " = " + v);
+                    }
+                }
+            } catch (Throwable t) {
+                System.out.println("[SG_SP_PRIME] failed: " + t);
+            }
+        }
+        // 内联形式：key1=val1,key2=val2（便于快速实验）
+        String inline = System.getProperty("sg.sp.prime.inline");
+        if (inline != null && !inline.isEmpty()) {
+            for (String pair : inline.split(",")) {
+                int eq = pair.indexOf('=');
+                if (eq > 0) {
+                    SP_STORE.put(pair.substring(0, eq), pair.substring(eq + 1));
+                    System.out.println("[SG_SP_PRIME] inline " + pair.substring(0, eq));
+                }
+            }
+        }
+    }
+
     @Override
     public int callIntMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
         traceCall(signature);
@@ -1058,6 +1630,14 @@ public class TaobaoJni extends AbstractJni {
     public int callStaticIntMethod(BaseVM vm, DvmClass dvmClass, String signature, VarArg varArg) {
         switch (signature) {
             case "com/uc2/crashsdk/JNIBridge->registerInfoCallback(Ljava/lang/String;IJI)I":
+                return 0;
+            case "com/taobao/android/tiga/TigaJniBridge->setCommonChanging(Ljava/lang/String;Ljava/lang/String;Lcom/taobao/android/tiga/TigaJniBridge$TIGACommonChangingType;)I":
+                if (Boolean.getBoolean("sg.trace.jni")) {
+                    DvmObject<?> a0 = varArg.getObjectArg(0), a1 = varArg.getObjectArg(1), a2 = varArg.getObjectArg(2);
+                    System.out.println("[TIGA] setCommonChanging k=" + (a0 == null ? "" : a0.getValue())
+                            + " v=" + (a1 == null ? "" : a1.getValue())
+                            + " type=" + (a2 == null ? "" : a2.getValue()));
+                }
                 return 0;
             case "com/alibaba/wireless/security/framework/utils/UserTrackMethodJniBridge->utAvaiable()I":
                 return 0; // UT 埋点不可用
@@ -1161,6 +1741,10 @@ public class TaobaoJni extends AbstractJni {
     @Override
     public DvmObject callObjectMethod(BaseVM vm, DvmObject dvmObject, String signature, VarArg varArg) {
         traceCall(signature);
+        // 真机初始化期实例回调：InetAddress.getAddress / SPDY SSL / commonCacheLoad / 反射
+        if (isInitPhaseInstanceSignature(signature)) {
+            return initPhaseCallback(vm, dvmObject, signature, null);
+        }
         if (signature.contains("edgecomputing/ProxyUtil->getProxyInstance")) {
             DvmObject<?> a0 = varArg.getObjectArg(0);
             String cn = a0 == null ? "" : String.valueOf(a0.getValue());
@@ -1273,7 +1857,7 @@ public class TaobaoJni extends AbstractJni {
                 return vm.resolveClass("android/view/InputDevice").newObject(null);
             }
             if (signature.contains(")F")) return vm.resolveClass("java/lang/Float").newObject(1.0f);
-            if (signature.contains(")J")) return DvmLong.valueOf(vm, System.currentTimeMillis());
+            if (signature.contains(")J")) return DvmLong.valueOf(vm, wallTimeMillis());
             return DvmInteger.valueOf(vm, 0);
         }
         if (signature.startsWith("android/view/InputDevice->")) return DvmInteger.valueOf(vm, 0x1002);
@@ -1449,6 +2033,10 @@ public class TaobaoJni extends AbstractJni {
     @Override
     public DvmObject callObjectMethodV(BaseVM vm, DvmObject dvmObject, String signature, VaList vaList) {
         traceCall(signature);
+        // 真机初始化期实例回调：InetAddress.getAddress / SPDY SSL / commonCacheLoad / 反射
+        if (isInitPhaseInstanceSignature(signature)) {
+            return initPhaseCallback(vm, dvmObject, signature, null);
+        }
         if (signature.contains("edgecomputing/ProxyUtil->getProxyInstance")) {
             DvmObject<?> a0 = vaList.getObjectArg(0);
             String cn = a0 == null ? "" : String.valueOf(a0.getValue());
@@ -1539,7 +2127,7 @@ public class TaobaoJni extends AbstractJni {
                 return vm.resolveClass("android/view/InputDevice").newObject(null);
             }
             if (signature.contains(")F")) return vm.resolveClass("java/lang/Float").newObject(1.0f);
-            if (signature.contains(")J")) return DvmLong.valueOf(vm, System.currentTimeMillis());
+            if (signature.contains(")J")) return DvmLong.valueOf(vm, wallTimeMillis());
             return DvmInteger.valueOf(vm, 0);
         }
         if (signature.startsWith("android/view/InputDevice->")) return DvmInteger.valueOf(vm, 0x1002);
@@ -1651,7 +2239,7 @@ public class TaobaoJni extends AbstractJni {
                 Object t = ((java.util.Map<?, ?>) v).get("timestamp");
                 if (t instanceof Number) return ((Number) t).longValue();
             }
-            return System.nanoTime();
+            return wallTimeNanos();
         }
         return traceMissing(signature, super.getLongField(vm, dvmObject, signature));
     }

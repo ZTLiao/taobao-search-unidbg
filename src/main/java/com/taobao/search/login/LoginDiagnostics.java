@@ -35,9 +35,24 @@ public final class LoginDiagnostics {
         if (ret.contains("ILEGEL_SIGN") || ret.contains("ILLEGAL_SIGN")) return "SIGNATURE_REJECTED";
         if (ret.startsWith("SIGN_ERROR") || ret.startsWith("LOCAL_ERROR")) return "LOCAL_FAILURE";
         if (ret.startsWith("NETWORK_ERROR") || ret.startsWith("APP_BRIDGE_ERROR")) return "TRANSPORT_FAILURE";
+        if (r.sessionIncomplete) return "SESSION_INCOMPLETE";
+        if (!r.success && requiresVerification(r)) return "VERIFICATION_REQUIRED";
+        if (r.success && "true".equalsIgnoreCase(r.needLogout)) return "LOGOUT_REQUIRED";
         if (r.success) return "BUSINESS_SUCCESS";
         if (r.businessCode != null) return "BUSINESS_REJECTED";
         return "UNCONFIRMED";
+    }
+
+    public static boolean requiresVerification(LoginResult r) {
+        return "H5".equals(r.actionType) || "UCC_H5".equals(r.actionType) || hasChallenge(r)
+                || pendingVerification(r.preCheckVerify) || pendingVerification(r.verify);
+    }
+
+    private static boolean pendingVerification(String value) {
+        if (!nonempty(value)) return false;
+        String normalized = value.trim();
+        return !"false".equalsIgnoreCase(normalized) && !"0".equals(normalized)
+                && !"none".equalsIgnoreCase(normalized);
     }
 
     public static boolean hasChallenge(LoginResult r) {

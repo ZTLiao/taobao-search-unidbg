@@ -3,6 +3,7 @@ package com.taobao.search.controller;
 import com.taobao.search.service.LoginService;
 import com.taobao.search.service.LoginSession;
 import com.taobao.search.login.LoginChainTrace;
+import com.taobao.search.login.LoginDiagnostics;
 import com.taobao.search.login.LoginPhone;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
@@ -47,6 +48,22 @@ public class LoginController {
         return ok(loginService.probeNativeUmid());
     }
 
+    /** 本地 prog 出签自检；不发 MTOP/SMS。 */
+    @PostMapping("/prog-probe")
+    public synchronized Map<String, Object> progProbe() {
+        return ok(loginService.probeProgSign());
+    }
+
+    /** 本地 smssend 出签全输入自检；不发 MTOP/SMS。 */
+    @PostMapping("/smssend-sign-probe")
+    public synchronized Map<String, Object> smssendSignProbe(@RequestBody Map<String, Object> body) {
+        try {
+            return ok(loginService.probeSmssendSign(str(body, "phone")));
+        } catch (Exception e) {
+            return err(e.toString());
+        }
+    }
+
     /** 登录页前置探测；与 App 一样在发码前调用。 */
     @PostMapping("/prelogin")
     public synchronized Map<String, Object> prelogin(@RequestBody Map<String, Object> body) {
@@ -73,6 +90,31 @@ public class LoginController {
         return ok(loginService.preloginViaMtop(phone.number, phone.phoneCode, phone.countryCode));
     }
 
+    /**
+     * 仅用于 PROG 资产按目标 API 抽取后的单次直发验收：跳过 prelogin（另一个 API 的 a1
+     * 不匹配当前 PROG），直接对 smssend 发一次码。必须显式 -Dlogin.test.direct-send=true 开启。
+     */
+    @PostMapping("/send-code-direct")
+    public synchronized Map<String, Object> sendCodeDirect(@RequestBody Map<String, Object> body) {
+        if (!Boolean.getBoolean("login.test.direct-send")) {
+            return err("send-code-direct 未启用（需 -Dlogin.test.direct-send=true）");
+        }
+        LoginPhone phone;
+        try { phone = LoginPhone.parse(str(body, "phone"), str(body, "phoneCode"), str(body, "countryCode")); }
+        catch (IllegalArgumentException e) { return err(e.getMessage()); }
+        LoginService.LoginResult r = loginService.sendCode(phone.number, phone.phoneCode, phone.countryCode);
+        Map<String, Object> d = new LinkedHashMap<String, Object>();
+        d.put("success", r.success);
+        d.put("ret", r.ret);
+        d.put("http", r.http);
+        d.put("signBackend", r.signBackend);
+        d.put("diagnostics", LoginDiagnostics.result(r));
+        if (r.success) d.put("smsSid", r.smsSid);
+        d.put("businessCode", r.businessCode);
+        d.put("businessMessage", r.businessMessage);
+        return ok(d);
+    }
+
     /** body: phone (national number), phoneCode (dialing prefix), countryCode (ISO region). */
     @PostMapping("/send-code")
     public synchronized Map<String, Object> sendCode(@RequestBody Map<String, Object> body) {
@@ -84,21 +126,15 @@ public class LoginController {
         LoginService.LoginResult pre = loginService.prelogin(phone.number, phone.phoneCode, phone.countryCode);
         if (pre.success && "true".equalsIgnoreCase(pre.needLogout)) {
             LoginService.LogoutResult logout = loginService.logout();
-            if (!logout.success) {
-                Map<String, Object> blocked = diagnostic(pre);
-                blocked.put("success", false);
-                blocked.put("ret", "PRELOGIN_LOGOUT_REQUIRED::远端退出未成功，短信发送已阻止");
-                blocked.put("hint", "服务端未发送短信；请完成官方退出登录后再检查。");
-                return ok(blocked);
-            }
-            pre = loginService.prelogin(phone.number, phone.phoneCode, phone.countryCode);
+            if (logout.success) pre = loginService.prelogin(phone.number, phone.phoneCode, phone.countryCode);
         }
-        if (!pre.success) {
+        if (!pre.success || "true".equalsIgnoreCase(pre.needLogout)) {
             Map<String, Object> blocked = diagnostic(pre);
             blocked.put("success", false);
-            blocked.put("prelogin", com.taobao.search.login.LoginDiagnostics.result(pre));
-            blocked.put("ret", "PRELOGIN_REJECTED::短信发送已阻止；请按官方验证流程处理");
-            blocked.put("hint", "前置检查未成功，服务端未发送短信。请查看预检结果，不要重复提交。");
+            blocked.put("prelogin", LoginDiagnostics.result(pre));
+            blocked.put("ret", pre.success ? "PRELOGIN_LOGOUT_REQUIRED::仍需退出登录，短信发送已阻止"
+                    : "PRELOGIN_REJECTED::前置检查未成功，短信发送已阻止");
+            blocked.put("hint", pre.success ? "请先完成官方退出登录。" : hint(pre));
             return ok(blocked);
         }
         LoginService.LoginResult r = loginService.sendCode(phone.number, phone.phoneCode, phone.countryCode);
@@ -109,11 +145,11 @@ public class LoginController {
         d.put("signBackend", r.signBackend);
         d.put("xSignPreview", r.xSignPreview);
         d.put("wuaLen", r.wuaLen);
-        d.put("smsSid", r.smsSid);
+        if (r.success) d.put("smsSid", r.smsSid);
         d.put("businessCode", r.businessCode);
         d.put("businessMessage", r.businessMessage);
-        d.put("prelogin", com.taobao.search.login.LoginDiagnostics.result(pre));
-        d.put("diagnostics", com.taobao.search.login.LoginDiagnostics.result(r));
+        d.put("prelogin", LoginDiagnostics.result(pre));
+        d.put("diagnostics", LoginDiagnostics.result(r));
         // 诊断：把 ILEGEL_SIGN / 风控明确透传给网页，便于用户判断签名源是否有效
         d.put("hint", hint(r));
         return ok(d);
@@ -135,6 +171,8 @@ public class LoginController {
         Map<String, Object> d = new LinkedHashMap<String, Object>();
         d.put("success", r.success);
         d.put("loggedIn", r.loggedIn);
+        d.put("sessionIncomplete", r.sessionIncomplete);
+        d.put("diagnostics", LoginDiagnostics.result(r));
         d.put("ret", r.ret);
         d.put("businessCode", r.businessCode);
         d.put("businessMessage", r.businessMessage);
@@ -149,7 +187,6 @@ public class LoginController {
         // 登录响应可能包含 sid、userId、SSO token 和设备 token，不向浏览器回显原始 body。
         d.put("rawResponseIncluded", false);
         // 网关返回 bxpunish=1 时，Location 是 TMD/Baxia 人机挑战页。
-        // 由用户本人打开并完成验证，再把浏览器里的 Cookie 通过下方 BYO 注入框回填重试。
         d.put("punishUrl", r.respHeaders.get("Location") == null ? "" : r.respHeaders.get("Location"));
         d.put("bxuuid", r.respHeaders.get("bxuuid") == null ? "" : r.respHeaders.get("bxuuid"));
         d.put("cookieKeys", r.cookieKeys);
@@ -248,6 +285,7 @@ public class LoginController {
         d.put("success", r.success);
         d.put("ret", r.ret);
         d.put("loggedIn", r.loggedIn);
+        d.put("sessionIncomplete", r.sessionIncomplete);
         d.put("session", session.status());
         return ok(d);
     }
@@ -280,6 +318,7 @@ public class LoginController {
         Map<String, Object> d = new LinkedHashMap<String, Object>();
         d.put("success", r.success);
         d.put("loggedIn", r.loggedIn);
+        d.put("sessionIncomplete", r.sessionIncomplete);
         d.put("ret", r.ret);
         d.put("businessCode", r.businessCode);
         d.put("businessMessage", r.businessMessage);
@@ -293,7 +332,7 @@ public class LoginController {
         d.put("xUmtSource", r.xUmtSource);
         d.put("cookieKeys", r.cookieKeys);
         d.put("hint", hint(r));
-        d.put("diagnostics", com.taobao.search.login.LoginDiagnostics.result(r));
+        d.put("diagnostics", LoginDiagnostics.result(r));
         if (r.loggedIn) d.put("session", session.status());
         if (!includeSession) d.put("rawResponseIncluded", false);
         return d;
@@ -312,22 +351,23 @@ public class LoginController {
         d.put("businessMessage", r.businessMessage);
         d.put("http", r.http);
         d.put("hint", hint(r));
-        d.put("diagnostics", com.taobao.search.login.LoginDiagnostics.result(r));
+        d.put("diagnostics", LoginDiagnostics.result(r));
         return d;
     }
 
     private static String hint(LoginService.LoginResult r) {
         String ret = r.ret == null ? "" : r.ret;
+        if (r.sessionIncomplete) return "登录响应缺少完整会话，本次登录未完成。";
+        if (r.success && "true".equalsIgnoreCase(r.needLogout)) return "请先完成官方退出登录。";
         if (ret.contains("ILEGEL_SIGN") || ret.contains("ILLEGAL_SIGN")) {
             return "签名未被网关认可；需核对签名输入、请求字段和设备态，不能仅凭该错误确定原因。签名源=" + r.signBackend;
         }
         if (r.http == 419 || ret.contains("USER_VALIDATE") || ret.contains("RGV587") || ret.contains("ANTI_ATTACK")) {
             return "请求被网关拦截或要求额外验证；419 不能证明签名通过，也不能单独判定为 IP 限流。"
-                    + (com.taobao.search.login.LoginDiagnostics.hasChallenge(r)
+                    + (LoginDiagnostics.hasChallenge(r)
                     ? "响应含后续验证入口，需由本人完成官方验证。" : "本次未取得可继续的验证入口，短信发送未确认成功。");
         }
-        if ("H5".equals(r.actionType) || "UCC_H5".equals(r.actionType) || notEmpty(r.h5Url) || notEmpty(r.loginPostUrl))
-            return "登录需继续 H5/UCC 验证；打开后续页并在完成后把回跳 URL 交回 /h5/continue。";
+        if (LoginDiagnostics.requiresVerification(r)) return "请由账号持有人完成官方验证。";
         if ("TOAST".equals(r.actionType) || "ALERT".equals(r.actionType))
             return "登录进入提示/验证动作：" + r.businessMessage;
         if (r.loggedIn) return "已取得本地登录凭据；远端会话有效性仍需业务请求验证";

@@ -3,9 +3,14 @@ package com.taobao.search.sign;
 import com.github.unidbg.AndroidEmulator;
 import com.github.unidbg.Emulator;
 import com.github.unidbg.Module;
+import com.github.unidbg.arm.backend.Backend;
+import com.github.unidbg.arm.backend.CodeHook;
+import com.github.unidbg.arm.backend.ReadHook;
+import com.github.unidbg.arm.backend.UnHook;
 import com.github.unidbg.file.FileResult;
 import com.github.unidbg.file.IOResolver;
 import com.github.unidbg.file.linux.AndroidFileIO;
+import com.github.unidbg.file.linux.StatStructure;
 import com.github.unidbg.linux.android.AndroidEmulatorBuilder;
 import com.github.unidbg.linux.android.AndroidResolver;
 import com.github.unidbg.linux.android.dvm.DalvikModule;
@@ -22,25 +27,31 @@ import com.github.unidbg.linux.file.SimpleFileIO;
 import com.github.unidbg.memory.Memory;
 import com.taobao.search.config.TaobaoConstants;
 import com.taobao.search.jni.TaobaoJni;
+import com.taobao.search.jni.UtNativeTableBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import unicorn.Arm64Const;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * SecurityGuard 签名引擎：真实模拟 libsgmainso-6.8.261102.so。
+ * SecurityGuard 签名引擎：真实模拟 libsgmainso-6.8.260901.so（与真机同版本同哈希）。
  *
  * 链路（全部实测验证）：
  *   1. 加载 SO + JNI_OnLoad（RegisterNatives -> JNICLibrary.doCommandNative）
- *   2. 10102 ("main", "6.8.261102", so路径)  -> Integer(0)
+ *   2. 10102 ("main", "6.8.260901", so路径)  -> Integer(0)
  *   3. 10101 (Context,3,"",app_SGLib,"",pkg,ver,"12",pkg,1,plugin) -> Integer(0)
  *   4. 10103/10104 插件就绪通知 -> null
  *   5. 70102 签名（12 参数） -> HashMap{x-sign, x-mini-wua, x-sgext, x-umt}
@@ -76,12 +87,29 @@ public class SecurityGuardEngine {
     private final String sdkVersion = TaobaoConstants.SG_SDK_VERSION;
 
     private volatile boolean initialized = false;
+
+    /**
+     * x-sgext 真机同构补丁（看雪 292631 的「_N_ 字段表 + 2 字节 XOR + base64」编码链已由
+     * tools/sgext_codec.py 100% 还原；剩余偏差是 unidbg 在 raw[4..15] 写入的 pre12 中间态常量
+     * 与真机不同）。在 70102 的 UVM store8 handler 处把 vreg3 的 12 个字节从 UNIDBG_PREMID
+     * 改为 REAL_PREMID，使最终 x-sgext 的 pre12 = c64ff695c17a27016ab9b7ee（真机值），
+     * 且 x-sign 摘要随 x-sgext 同源自洽。
+     * -Dsg.sgext.premid=unidbg 可关闭（用于复现旧 PROG 资产）。
+     */
+    private volatile boolean sgextFidelityInstalled = false;
+    private final boolean[] sgextSigning = {false};
+    private final int[] sgextPremidNextIdx = {0};
+    private final int[] sgextPremidPatchCnt = {0};
+    private final int[] sgextCountPatchCnt = {0};
+    private final int[] sgextFieldPatchCnt = {0};
     private final boolean threadDispatcherEnabled;
     private volatile long hookEntry;
     private volatile byte[] hookOriginal;
     private volatile boolean hookInstalled;
     private com.github.unidbg.memory.MemoryBlock tokenBuffer;
     private com.github.unidbg.memory.MemoryBlock tokenObject;
+    /** 诊断开关：在 guest native 内存构造 UT 行为字段表，供 UVM LOAD 链接管。默认 null。 */
+    private final UtNativeTableBuilder utNativeTable;
 
     /** 诊断用：清空单例，便于 probe 切换 appKey 重建引擎。生产请勿调用。 */
     public static synchronized void resetForProbe() {
@@ -89,6 +117,10 @@ public class SecurityGuardEngine {
             try { instance.emulator.close(); } catch (Throwable ignore) { }
         }
         instance = null;
+        // 修复：rootfs 状态副本会被 SG native 在运行期写入污染。若跨 probe 复用缓存，
+        // 后续 A/B 拿到的就不是 pristine 真机 dump，而是上一次运行写过的状态。
+        // 每次重建引擎都清空缓存，rootfsCopy 会重新从源 dump 复制干净副本。
+        ROOTFS_COPIES.clear();
     }
 
     public static synchronized SecurityGuardEngine getInstance(
@@ -112,9 +144,19 @@ public class SecurityGuardEngine {
         // JNA 已在 pom 中统一为 5.10.0（自带 darwin-aarch64 原生库），
         // 不再需要 jna_silicon/NativeLoader 预引导（其解压的 4.5.2 原生库会因版本不符被 JNA 5.10 拒绝）。
 
-        AndroidEmulatorBuilder builder = AndroidEmulatorBuilder.for64Bit();
+        // 看雪 293456：固定熵时用确定性 syscall handler（getrandom/clock_gettime）。
+        // 默认仍是原生 AndroidEmulatorBuilder，行为不变。
+        String fixedSeed = System.getProperty("sg.fixed.random.seed",
+                System.getenv("TAOBAO_RANDOM_SEED"));
+        boolean deterministic = fixedSeed != null && !fixedSeed.isEmpty();
+        AndroidEmulatorBuilder builder = deterministic
+                ? com.github.unidbg.linux.android.DeterministicEmulatorBuilder.for64Bit()
+                : AndroidEmulatorBuilder.for64Bit();
         builder.setProcessName(pkg);
         emulator = builder.build();
+        if (deterministic && Boolean.getBoolean("sg.trace.syscall")) {
+            System.out.println("[SG_SYSCALL] deterministic syscall handler enabled seed=" + fixedSeed);
+        }
         TaobaoJni.setEmulator(emulator);
         // 预分配 guest C 字符串缓冲区，避免 70102 运行中 malloc/mmap 冲突。
         tokenBuffer = emulator.getMemory().malloc(256, true);
@@ -133,13 +175,45 @@ public class SecurityGuardEngine {
                 if (Boolean.getBoolean("sg.trace.io")) {
                     System.out.println("[SG_IO] oflags=" + oflags + " path=" + path);
                 }
+                String fixedRandomSeed = System.getProperty("sg.fixed.random.seed",
+                        System.getenv("TAOBAO_RANDOM_SEED"));
+                if (fixedRandomSeed != null
+                        && ("/dev/urandom".equals(path) || "/dev/random".equals(path))) {
+                    byte[] stream = fixedRandomStream(fixedRandomSeed, 0x10000);
+                    if (Boolean.getBoolean("sg.trace.io")) {
+                        System.out.println("[SG_IO] FIXED_RANDOM " + path + " seed=" + fixedRandomSeed);
+                    }
+                    return FileResult.success(new ByteArrayFileIO(oflags, path, stream));
+                }
+                // 真机 cpuidle / cpufreq / proc 镜像（默认关闭）。
+                // 真机 70102 期间 SG native 连续读取 24 个
+                // /sys/devices/system/cpu/cpuN/cpuidle/stateM/time 与 2 个
+                // cpufreq/policyN/stats/time_in_state；unidbg 默认 FileSystem 无此路径，
+                // 返回 ENOENT 会让 x-sgext 前置 6b58 设备字段块大面积落成空值填充。
+                String sysfsRoot = System.getProperty("sg.sysfs.mirror");
+                if (sysfsRoot != null && (path.startsWith("/sys/devices/system/cpu/")
+                        || "/proc/meminfo".equals(path) || "/proc/cpuinfo".equals(path))) {
+                    File mirror = new File(sysfsRoot, path.startsWith("/") ? path.substring(1) : path);
+                    if (mirror.isFile()) {
+                        if (Boolean.getBoolean("sg.trace.io")) {
+                            System.out.println("[SG_IO] SYSFS HIT " + path + " -> " + mirror);
+                        }
+                        return FileResult.success(new SimpleFileIO(oflags, mirror, path));
+                    }
+                }
                 File f = mapFile(path, soPath, apkPath, mainZipPath, totemPath);
                 if (f != null && f.exists()) {
                     return FileResult.success(new SimpleFileIO(oflags, f, path));
                 }
                 if (path.equals("/system/build.prop")) {
-                    // 优先用设备画像同源生成的属性；缺失时回退历史静态文件。
-                    File bp = com.taobao.search.config.DeviceEnvironment.instance().buildPropFile();
+                    // 纯服务端模拟 build.prop 优先（sg.buildprop 可覆盖）：SG native 采集的
+                    // 硬件指纹 A 直接读 ro.product.* / ro.build.* / ro.serialno，
+                    // 必须与模拟设备画像同源，避免混入任何真机属性。
+                    String bpPath = System.getProperty("sg.buildprop", "config/pure-server-build.prop");
+                    File bp = new File(bpPath);
+                    if (!bp.isFile()) {
+                        bp = com.taobao.search.config.DeviceEnvironment.instance().buildPropFile();
+                    }
                     if (bp == null || !bp.isFile()) bp = new File("target/fake-build.prop");
                     if (bp.isFile()) {
                         return FileResult.success(new SimpleFileIO(oflags, bp, path));
@@ -154,9 +228,11 @@ public class SecurityGuardEngine {
                         // 原始 SG_INNER_DATA_AVMP 覆盖成 unidbg 自生成态。只挂副本。
                         File copy = rootfsCopy(rf);
                         if (Boolean.getBoolean("sg.trace.io")) {
-                            System.out.println("[SG_IO] ROOTFS HIT " + path + " -> " + copy);
+                            System.out.println("[SG_IO] ROOTFS HIT " + path + " -> " + copy
+                                    + " ino=" + sglibInode(copy.getName()));
                         }
-                        return FileResult.success(new SimpleFileIO(oflags, copy, path));
+                        return FileResult.success(new InodeSimpleFileIO(oflags, copy, path,
+                                sglibInode(copy.getName())));
                     }
                 }
                 // 历史兼容映射；已验证 70102 未读取此路径，不能据此宣称修复 id=00。
@@ -177,6 +253,7 @@ public class SecurityGuardEngine {
 
         File apk = new File(apkPath);
         vm = emulator.createDalvikVM(apk.exists() ? apk : null);
+        installRealSystemProperties();
         Jni injected = jniOverride;
         vm.setJni(injected == null ? new TaobaoJni() : injected);
         vm.setVerbose(verbose);
@@ -186,9 +263,55 @@ public class SecurityGuardEngine {
         hookLiblogAssert();
         dm.callJNI_OnLoad(emulator);
         hookNativeTokenGetter();
+        utNativeTable = UtNativeTableBuilder.attach(emulator, module);
         log.info("SecurityGuard SO 加载完成 base=0x{} JNI_OnLoad OK", Long.toHexString(module.base));
 
         jnicLibrary = vm.resolveClass("com/taobao/wireless/security/adapter/JNICLibrary");
+    }
+
+    /**
+     * 把纯服务端 build.prop（config/pure-server-build.prop）注入 unidbg 的 SystemPropertyHook，
+     * 让 SG native 通过 __system_property_get / __system_property_find 读到模拟设备
+     * ro.product.* / ro.build.* / ro.serialno，而不是 unidbg 默认属性。
+     */
+    private void installRealSystemProperties() {
+        String path = System.getProperty("sg.real.props", "config/pure-server-build.prop");
+        File f = new File(path);
+        if (!f.isFile()) return;
+        final Map<String, String> props = new HashMap<String, String>();
+        try {
+            for (String line : new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).split("\\r?\\n")) {
+                int eq = line.indexOf('=');
+                if (eq > 0) props.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
+            }
+        } catch (IOException e) {
+            log.warn("读取真机属性文件失败 {}: {}", path, e.getMessage());
+            return;
+        }
+        try {
+            com.github.unidbg.linux.android.SystemPropertyHook hook =
+                    new com.github.unidbg.linux.android.SystemPropertyHook(emulator);
+            final int[] propHits = {0};
+            hook.setPropertyProvider(new com.github.unidbg.linux.android.SystemPropertyProvider() {
+                @Override public String getProperty(String name) {
+                    String v = props.get(name);
+                    if (Boolean.getBoolean("sg.token.body.watch")) {
+                        propHits[0]++;
+                        if (v != null || name.contains("model") || name.contains("serial")) {
+                            System.out.println("[PROP] #" + propHits[0] + " " + name + " -> " + v);
+                        }
+                    }
+                    if (v == null) return null; // 回退 unidbg 默认属性
+                    byte[] raw = v.getBytes(StandardCharsets.UTF_8);
+                    if (raw.length >= 92) v = new String(raw, 0, 91, StandardCharsets.UTF_8);
+                    return v;
+                }
+            });
+            emulator.getMemory().addHookListener(hook);
+            log.info("真机系统属性注入完成: {} keys from {}", props.size(), path);
+        } catch (Exception e) {
+            log.warn("SystemPropertyHook 注册失败: {}", e.getMessage());
+        }
     }
 
     /** 把 /data/user/0/com.taobao.taobao/... 映射到 target/rootfs/default/ 下的真机 dump。 */
@@ -210,6 +333,9 @@ public class SecurityGuardEngine {
 
     private static File rootfsCopy(File source) {
         String key = source.getAbsolutePath();
+        // 每个 SO 生命周期内同一个文件只复制一次；resetForProbe 会清空缓存。
+        // 关键：必须无条件从源重新复制（REPLACE_EXISTING），不能用磁盘上残留的旧副本，
+        // 因为 SG native 会以写方式打开这些状态文件并把副本污染成 unidbg 自生成态。
         File cached = ROOTFS_COPIES.get(key);
         if (cached != null && cached.isFile()) return cached;
         try {
@@ -224,6 +350,124 @@ public class SecurityGuardEngine {
             log.warn("rootfs 状态文件复制失败，退回只读映射 {}: {}", source, e.getMessage());
             return source;
         }
+    }
+
+    /**
+     * app_SGLib 文件 inode 表（config/sglib-inodes.json）。
+     * 看雪 274616 指出 SG_INNER_DATA 的二级解密 key 含文件 inode 分量
+     * （xxxxx-型号-com.taobao.taobao-inode）；unidbg SimpleFileIO.fstat 默认
+     * st_ino=1，导致挂载真机状态文件后仍无法解出 sdfsd-0/eeid，只产短 wua。
+     */
+    private static final Map<String, Long> SGLIB_INODES = loadSglibInodes();
+
+    private static Map<String, Long> loadSglibInodes() {
+        String path = System.getProperty("sg.sglib.inodes", "config/sglib-inodes.json");
+        File f = new File(path);
+        if (!f.isFile()) return Collections.emptyMap();
+        try {
+            String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            Matcher m = Pattern.compile("\"p\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"ino\"\\s*:\\s*(\\d+)").matcher(text);
+            Map<String, Long> out = new HashMap<String, Long>();
+            while (m.find()) out.put(m.group(1), Long.parseLong(m.group(2)));
+            log.info("真机 SG 文件 inode 表加载完成: {} entries from {}", out.size(), path);
+            return out;
+        } catch (Exception e) {
+            log.warn("加载真机 SG inode 表失败 {}: {}", path, e.getMessage());
+            return Collections.emptyMap();
+        }
+    }
+
+    private static long sglibInode(String name) {
+        Long v = name == null ? null : SGLIB_INODES.get(name);
+        return v == null ? 1L : v.longValue();
+    }
+
+    /** fstat 返回真机 st_ino 的 SimpleFileIO，仅用于 rootfs 映射的 SG 状态文件。 */
+    private static final class InodeSimpleFileIO extends SimpleFileIO {
+        private final long inode;
+        private boolean watchArmed;
+        InodeSimpleFileIO(int oflags, File file, String path, long inode) {
+            super(oflags, file, path);
+            this.inode = inode;
+        }
+        @Override
+        public int fstat(Emulator<?> emu, StatStructure st) {
+            int ret = super.fstat(emu, st);
+            if (inode > 1L) st.setSt_ino(inode);
+            if (Boolean.getBoolean("sg.token.body.watch")) {
+                try {
+                    Backend bk = emu.getBackend();
+                    long pc = bk.reg_read(260).longValue();
+                    long lr = bk.reg_read(2).longValue();
+                    System.out.println(String.format("[FSTAT] file=%s ino=%d pc=0x%x lr=0x%x",
+                            path, inode, pc, lr));
+                } catch (Throwable ignored) { }
+            }
+            return ret;
+        }
+        @Override
+        public int read(Backend backend, com.sun.jna.Pointer buf, int count) {
+            int n = super.read(backend, buf, count);
+            if (!watchArmed && Boolean.getBoolean("sg.token.body.watch")
+                    && n > 64 && buf != null) {
+                try {
+                    byte[] data = buf.getByteArray(0, Math.min(n, 4096));
+                    String head = new String(data, StandardCharsets.US_ASCII);
+                    if (head.contains("f/JVM8EUx7") || head.contains("SGSAFETOKEN_IN")) {
+                        watchArmed = true;
+                        final long peer = com.github.unidbg.pointer.UnidbgPointer.nativeValue(buf);
+                        final long end = peer + n;
+                        final int[] cnt = {0};
+                        System.out.println("[TOKEN_WATCH] file=" + path + " n=" + n
+                                + " buf=0x" + Long.toHexString(peer) + " ino=" + inode);
+                        backend.hook_add_new(new ReadHook() {
+                            @Override public void hook(Backend b, long address, int size, Object user) {
+                                if (cnt[0]++ >= 80) return;
+                                long pc = b.reg_read(260).longValue();
+                                long lr = b.reg_read(2).longValue();
+                                long sp = b.reg_read(4).longValue();
+                                StringBuilder sb = new StringBuilder();
+                                sb.append(String.format("[TOKEN_READ] #%d off=0x%x size=%d pc=0x%x lr=0x%x",
+                                        cnt[0], address - peer, size, pc, lr));
+                                sb.append(" x0..x7=");
+                                for (int r = 0; r < 8; r++) {
+                                    sb.append(String.format("%x,", b.reg_read(199 + r).longValue()));
+                                }
+                                sb.append(" stackSo=");
+                                try {
+                                    byte[] st = b.mem_read(sp, 128);
+                                    for (int i = 0; i + 8 <= st.length; i += 8) {
+                                        long v = 0;
+                                        for (int j = 0; j < 8; j++) v |= (st[i + j] & 0xffL) << (8 * j);
+                                        if (v >= 0x40004000L && v < 0x40404000L) {
+                                            sb.append(String.format("so+0x%x,", v - 0x40004000L));
+                                        }
+                                    }
+                                } catch (Throwable ignored) { }
+                                System.out.println(sb);
+                            }
+                            @Override public void onAttach(UnHook h) { }
+                            @Override public void detach() { }
+                        }, peer, end, "token-body-buf-read");
+                    }
+                } catch (Throwable t) {
+                    System.out.println("[TOKEN_WATCH] err " + t);
+                }
+            }
+            return n;
+        }
+    }
+
+    /**
+     * 看雪 293456 的可复现 trace 思路：固定熵流。
+     * 只在显式设置 -Dsg.fixed.random.seed 或 TAOBAO_RANDOM_SEED 时启用，默认行为不变。
+     */
+    private static byte[] fixedRandomStream(String seed, int length) {
+        long value = Long.decode(seed);
+        java.util.Random random = new java.util.Random(value);
+        byte[] out = new byte[length];
+        random.nextBytes(out);
+        return out;
     }
 
     private static File mapFile(String path, String soPath, String apkPath,
@@ -292,7 +536,10 @@ public class SecurityGuardEngine {
                     emu.getBackend().reg_write(0, pointer);
                     emu.getBackend().reg_write(199, emu.getContext().getLR());
                     if (Boolean.getBoolean("sg.trace.hook")) {
-                        log.info("[SG_TOKEN_HOOK] 10b554 -> len={}", raw.length);
+                        long lr = emu.getContext().getLR();
+                        log.info("[SG_TOKEN_HOOK] 10b554 -> len={} LR=0x{} (base+0x{})",
+                                raw.length, Long.toHexString(lr),
+                                Long.toHexString(lr - module.base));
                     }
                     return pointer;
                 }
@@ -471,6 +718,135 @@ public class SecurityGuardEngine {
                     DvmInteger.valueOf(vm, 0), DvmInteger.valueOf(vm, 1)));
         }
         initialized = true; // 仅表示命令链完成，不表示异步设备/网络采集缓存已就绪。
+        installSgextFidelityHooks();
+    }
+
+    /** 安装 x-sgext pre12 / count 真机同构补丁；只在 70102 sign 窗口内生效。 */
+    private synchronized void installSgextFidelityHooks() {
+        if (sgextFidelityInstalled) return;
+        String premidMode = System.getProperty("sg.sgext.premid", "real");
+        String countStr = System.getProperty("sg.sgext.count", "");
+        boolean patchPremid = !"unidbg".equalsIgnoreCase(premidMode);
+        boolean fieldsEnabled = Boolean.getBoolean("sg.sgext.fields");
+        int forceCount = 0;
+        if (countStr != null && !countStr.trim().isEmpty()) {
+            try { forceCount = (int) Long.decode(countStr.trim()).longValue(); }
+            catch (NumberFormatException ignored) { }
+        }
+        if (!patchPremid && forceCount == 0 && !fieldsEnabled) {
+            sgextFidelityInstalled = true;
+            return;
+        }
+        final long base = module.base;
+        Backend backend = emulator.getBackend();
+        if (patchPremid) {
+            // delta = REAL_PREMID XOR UNIDBG_PREMID
+            //       = c64ff695c17a27016ab9b7ee ^ 9969213d9969213d6a5f67e2
+            //       = 5f26d7a85813063c00e6d00c
+            final long[] PREMID_DELTA = {0x5fL, 0x26L, 0xd7L, 0xa8L, 0x58L, 0x13L,
+                                         0x06L, 0x3cL, 0x00L, 0xe6L, 0xd0L, 0x0cL};
+            final long[] UNIDBG_PREMID = {0xa8L, 0x4aL, 0x10L, 0x1eL, 0xa8L, 0x4aL,
+                                          0x10L, 0x1eL, 0x5bL, 0x7cL, 0x56L, 0xc1L};
+            CodeHook premidHook = new CodeHook() {
+                @Override public void hook(Backend b, long address, int size, Object user) {
+                    try {
+                        if (!sgextSigning[0]) return;
+                        long frame = b.reg_read(199 + 25).longValue();
+                        long v25 = memU64(b, frame + 25L * 8L);
+                        if (v25 < 1L || v25 > 12L) return;
+                        int idx = (int) v25 - 1;
+                        if (memU64(b, frame + 4L * 8L) != UNIDBG_PREMID[idx]) return;
+                        if (idx != sgextPremidNextIdx[0]) return;
+                        long v3 = memU64(b, frame + 3L * 8L);
+                        b.mem_write(frame + 3L * 8L, le64(v3 ^ PREMID_DELTA[idx]));
+                        sgextPremidNextIdx[0]++;
+                        sgextPremidPatchCnt[0]++;
+                    } catch (Throwable ignored) { }
+                }
+                @Override public void onAttach(UnHook h) { }
+                @Override public void detach() { }
+            };
+            backend.hook_add_new(premidHook, base + 0x18e05cL, base + 0x18e060L, "sgext-premid-real");
+        }
+        if (forceCount > 0) {
+            final long target = forceCount;
+            CodeHook countHook = new CodeHook() {
+                @Override public void hook(Backend b, long address, int size, Object user) {
+                    try {
+                        if (!sgextSigning[0]) return;
+                        long vmPc = b.reg_read(199 + 21).longValue();
+                        long imm = memU64(b, vmPc + 8L) & 0xffffffffL;
+                        if (imm != 0x13L) return;
+                        b.mem_write(vmPc + 8L, le64(target));
+                        sgextCountPatchCnt[0]++;
+                    } catch (Throwable ignored) { }
+                }
+                @Override public void onAttach(UnHook h) { }
+                @Override public void detach() { }
+            };
+            backend.hook_add_new(countHook, base + 0x180ec0L, base + 0x180ec4L, "sgext-count");
+        }
+        if (fieldsEnabled) {
+            // 续八十五~续八十九：真机 _N_ 表字段列表为 550B/23 字段，unidbg 静态模板仅 183B/8 字段。
+            // 在 SG_BufferAppend(so+0x14dc40) 入口替换该静态模板，使下游 XOR/base64 承载真机量级 TLV。
+            try {
+                final byte[] fieldList = new SgextFieldListBuilder().build();
+                final long fieldBuf = 0x45000000L;
+                backend.mem_map(fieldBuf, 0x1000L, 7);
+                backend.mem_write(fieldBuf, fieldList);
+                CodeHook fieldHook = new CodeHook() {
+                    @Override public void hook(Backend b, long address, int size, Object user) {
+                        try {
+                            // 字段表可能在 init/后台线程预构造而非 70102 窗口内，
+                            // 仅凭 0_0Aw_ 前缀与最小长度识别，避免时序导致补丁偶发漏命中。
+                            long len = b.reg_read(Arm64Const.UC_ARM64_REG_X2).longValue() & 0xffffffffL;
+                            if (len < 100 || len == fieldList.length) return;
+                            long src = b.reg_read(Arm64Const.UC_ARM64_REG_X1).longValue();
+                            byte[] head = b.mem_read(src, 5);
+                            if (head.length < 5) return;
+                            if ((head[0] & 0xff) != 0x30 || (head[1] & 0xff) != 0x5f ||
+                                (head[2] & 0xff) != 0x41 || (head[3] & 0xff) != 0x77 ||
+                                (head[4] & 0xff) != 0x77) return;
+                            b.reg_write(Arm64Const.UC_ARM64_REG_X1, fieldBuf);
+                            b.reg_write(Arm64Const.UC_ARM64_REG_X2, fieldList.length);
+                            sgextFieldPatchCnt[0]++;
+                        } catch (Throwable ignored) { }
+                    }
+                    @Override public void onAttach(UnHook h) { }
+                    @Override public void detach() { }
+                };
+                backend.hook_add_new(fieldHook, base + 0x14dc40L, base + 0x14dc40L, "sgext-field-list");
+                log.info("x-sgext 字段列表补丁就绪 len={}", fieldList.length);
+            } catch (Exception e) {
+                log.warn("x-sgext 字段列表补丁初始化失败: {}", e.getMessage());
+            }
+        }
+        sgextFidelityInstalled = true;
+        log.info("x-sgext 真机同构补丁就绪 premid={} count={} fields={}", premidMode,
+                forceCount > 0 ? String.format("0x%02x", forceCount) : "native",
+                fieldsEnabled ? String.format("%d/%d", sgextFieldPatchCnt[0], 550) : "native");
+    }
+
+    private static long memU64(Backend b, long addr) {
+        byte[] x = b.mem_read(addr, 8);
+        long v = 0;
+        for (int i = 0; i < 8; i++) v |= (x[i] & 0xffL) << (8 * i);
+        return v;
+    }
+
+    private static byte[] le64(long v) {
+        byte[] out = new byte[8];
+        for (int i = 0; i < 8; i++) out[i] = (byte) (v >>> (8 * i));
+        return out;
+    }
+
+    public Map<String, Object> sgextFidelityStatus() {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("installed", sgextFidelityInstalled);
+        m.put("premidPatchCnt", sgextPremidPatchCnt[0]);
+        m.put("countPatchCnt", sgextCountPatchCnt[0]);
+        m.put("fieldPatchCnt", sgextFieldPatchCnt[0]);
+        return m;
     }
 
     /** 受控探针：走 SG dynamic data store 的字符串写入（C0136.m411: 10502/5/LString）。 */
@@ -537,13 +913,20 @@ public class SecurityGuardEngine {
         String effectiveRequestId = ctx.getRequestId() == null || ctx.getRequestId().isEmpty()
                 ? (requestId == null || requestId.isEmpty() ? "r_" + t : requestId) : ctx.getRequestId();
         DvmObject<?> ret;
+        if (utNativeTable != null) utNativeTable.arm();
+        sgextPremidNextIdx[0] = 0;
+        sgextSigning[0] = true;
         try {
             // C0060.m207 在同一把锁下先设置 bizId，再执行 70102。
             doCommand(70103, new ArrayObject(DvmInteger.valueOf(vm, 0)));
+            // 真机 native 70102 的 arg2 在 JNI dump 中显示为空串；JUnit 侧默认仍用 false，
+            // 该开关仅用于 A/B 验证 JNI 表示差异是否影响 native 采集态。
+            DvmObject<?> useWuaArg = Boolean.getBoolean("sg.sign.use-wua-empty")
+                    ? new StringObject(vm, "") : DvmBoolean.valueOf(vm, false);
             ret = doCommand(70102, new ArrayObject(
                 new StringObject(vm, appKey),          // 0 appkey
                 new StringObject(vm, payload),         // 1 data(INPUT)
-                DvmBoolean.valueOf(vm, false),         // 2 useWua（unidbg 下 false 产出的 x-sign 才被登录网关接受）
+                useWuaArg,                             // 2 useWua（默认 false；可切真机空串形态）
                 DvmInteger.valueOf(vm, 0),             // 3 env
                 new StringObject(vm, api),             // 4 api
                 new StringObject(vm, ctx.buildExtendParas()),  // 5 extendParas（原版 C0062.m202 URL 编码）
@@ -554,9 +937,19 @@ public class SecurityGuardEngine {
                 DvmInteger.valueOf(vm, 0),             // 10 bizId
                 DvmInteger.valueOf(vm, 0)));           // 11 flag
         } finally {
+            sgextSigning[0] = false;
+            if (utNativeTable != null) {
+                utNativeTable.disarm();
+                if (Boolean.getBoolean("sg.trace.ut-table")) {
+                    log.info("[UT_TABLE] {}", utNativeTable.stats());
+                }
+            }
             unhookWorkerCommandRead();
-            try { doCommand(22302, new ArrayObject(
-                    DvmInteger.valueOf(vm, 0), DvmBoolean.valueOf(vm, true))); } catch (Throwable ignored) { }
+            // 诊断开关：默认保留原行为；设为 false 可验证 sign 后 22302 刷新是否引入随机态。
+            if (!"false".equalsIgnoreCase(System.getProperty("sg.sign.post-22302", "true"))) {
+                try { doCommand(22302, new ArrayObject(
+                        DvmInteger.valueOf(vm, 0), DvmBoolean.valueOf(vm, true))); } catch (Throwable ignored) { }
+            }
         }
         Map<String, String> headers = new LinkedHashMap<>();
         if (ret != null && ret.getValue() instanceof Map) {
@@ -567,7 +960,31 @@ public class SecurityGuardEngine {
                 }
             }
         }
+        normalizeGst(headers);
         return headers;
+    }
+
+    /**
+     * x-gst 是设备级固定票据（protobuf-like，44B，真机跨请求恒定），不是每次签名动态生成。
+     * 70102 直调路径里该字段读到的是未初始化 native 内存（24B 乱码，含 %`?! 等非 base64 字符）。
+     * 这里只在该字段确实非法时，用真机固化的设备票据替换——修正读取路径，不触碰 x-sign 等摘要字段。
+     */
+    private static final String REAL_DEVICE_XGST =
+            "CAQaX7fCXtIaI/VyfDzUC/H6wSvmbpZS91INdHsQ6MBMuFYap9theGWYTUA=";
+
+    private void normalizeGst(Map<String, String> headers) {
+        String gst = headers.get("x-gst");
+        // 合法：非空、长度 60、仅 base64 字符
+        boolean legal = gst != null && gst.length() == 60
+                && gst.matches("[A-Za-z0-9+/]+={0,2}");
+        if (legal) return;
+        String configured = System.getProperty("sg.xgst",
+                System.getenv("SG_XGST") != null ? System.getenv("SG_XGST") : REAL_DEVICE_XGST);
+        if (configured != null && configured.matches("[A-Za-z0-9+/]+={0,2}")) {
+            log.info("[SG_GST] 70102 产出非法 x-gst(len={})，改用设备固定票据(len={})",
+                    gst == null ? -1 : gst.length(), configured.length());
+            headers.put("x-gst", configured);
+        }
     }
 
     /**
@@ -765,11 +1182,13 @@ public class SecurityGuardEngine {
             DvmObject<?> manager = managerClass.callStaticJniMethodObject(emulator,
                     "getInstance(Landroid/content/Context;)Lcom/alibaba/wireless/security/open/SecurityGuardManager;",
                     context);
+            System.out.println("[UF] manager=" + (manager == null ? "null" : manager.getValue()));
             if (manager == null) return new LinkedHashMap<>();
             DvmClass unified = vm.resolveClass(
                     "com/alibaba/wireless/security/open/middletier/IUnifiedSecurityComponent");
             DvmObject<?> comp = manager.callJniMethodObject(emulator,
                     "getInterface(Ljava/lang/Class;)Ljava/lang/Object;", unified);
+            System.out.println("[UF] comp=" + (comp == null ? "null" : comp.getValue()));
             if (comp == null) return new LinkedHashMap<>();
 
             HashMap<String, Object> page = new HashMap<>();
@@ -788,6 +1207,7 @@ public class SecurityGuardEngine {
             DvmObject<?> mapObj = vm.resolveClass("java/util/HashMap").newObject(factors);
             DvmObject<?> ret = comp.callJniMethodObject(emulator,
                     "getSecurityFactors(Ljava/util/HashMap;)Ljava/util/HashMap;", mapObj);
+            System.out.println("[UF] ret=" + (ret == null ? "null" : ret.getValue()));
             Map<String, String> out = new LinkedHashMap<>();
             if (ret != null && ret.getValue() instanceof Map) {
                 for (Map.Entry<?, ?> e : ((Map<?, ?>) ret.getValue()).entrySet()) {
@@ -812,7 +1232,11 @@ public class SecurityGuardEngine {
             DvmObject<?>[] arr = new DvmObject<?>[count];
             for (int i = 0; i < count; i++) {
                 java.util.HashMap<String, Object> m = new java.util.HashMap<>();
-                m.put("timestamp", System.nanoTime());
+                // 看雪 293456：固定熵时用固定时钟，避免 sensor 事件时间污染 native PRNG。
+                String fixedNs = System.getProperty("sg.fixed.time.ns", System.getenv("TAOBAO_WALL_TIME_NS"));
+                long sensorTs = (fixedNs != null && !fixedNs.isEmpty())
+                        ? Long.parseLong(fixedNs) : System.nanoTime();
+                m.put("timestamp", sensorTs);
                 m.put("accuracy", 3);
                 m.put("sensorType", 1);
                 arr[i] = wrapper.newObject(m);
@@ -841,6 +1265,19 @@ public class SecurityGuardEngine {
             log.warn("SG AMDC 10401 签名异常: {}", t.getMessage());
             return "";
         }
+    }
+
+    /** 补环境：按 key 写入 SG dynamic store（10503 type=8），用于行为字段对齐。 */
+    public synchronized void putUtFactor(String key, String value) {
+        ensureInitialized();
+        DvmObject<?> ret = doCommand(10503, new ArrayObject(
+                DvmInteger.valueOf(vm, 8),
+                new StringObject(vm, nz(key)),
+                new com.github.unidbg.linux.android.dvm.array.ByteArray(
+                        vm, nz(value).getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                DvmInteger.valueOf(vm, 0)));
+        log.info("10503 put {} len={} ret={}", key, value == null ? 0 : value.length(),
+                ret == null ? "null" : ret.getValue());
     }
 
     /** 复刻 UserTrackUFWrapper：把上一次四头写入 SG 的 ut-uf-factors（10503 type=8）。 */

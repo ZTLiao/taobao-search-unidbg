@@ -1,0 +1,10 @@
+^C:\USERS\PC\IDEAPROJECTS\TAOBAO-SEARCH-UNIDBG\NATIVE-CLIENT\BUILD-WIN\CMAKEFILES\23EECC5DFFCEBE3B4DEB2E93B0F4991D\GENERATE.STAMP.RULE
+setlocal
+"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -SC:/Users/pc/IdeaProjects/taobao-search-unidbg/native-client -BC:/Users/pc/IdeaProjects/taobao-search-unidbg/native-client/build-win --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file C:/Users/pc/IdeaProjects/taobao-search-unidbg/native-client/build-win/mtop_h3_client.sln
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd
