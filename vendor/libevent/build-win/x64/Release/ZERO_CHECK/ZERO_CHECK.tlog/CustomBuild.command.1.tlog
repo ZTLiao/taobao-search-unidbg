@@ -1,0 +1,10 @@
+^C:\USERS\PC\IDEAPROJECTS\TAOBAO-SEARCH-UNIDBG\VENDOR\LIBEVENT\BUILD-WIN\CMAKEFILES\77365C8338CAC48A7118955351059F4A\GENERATE.STAMP.RULE
+setlocal
+"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -SC:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/libevent -BC:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/libevent/build-win --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file C:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/libevent/build-win/libevent.sln
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

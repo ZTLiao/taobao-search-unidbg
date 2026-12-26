@@ -26,9 +26,16 @@ config/old-device-*.json
 target/rootfs/
 target/h3-verify/
 target/h3-client-pure-sim/
-tools/maven/
-tools/settings.xml
-vendor/unidbg/
+
+# Vendored unidbg: only the Java sources/resources consumed by pom.xml build-helper.
+# Other upstream modules (backend / unidbg-ios / assets / LFS objects) are not needed.
+/vendor/unidbg/*
+!/vendor/unidbg/unidbg-api/
+!/vendor/unidbg/unidbg-android/
+/vendor/unidbg/unidbg-api/*
+!/vendor/unidbg/unidbg-api/src/
+/vendor/unidbg/unidbg-android/*
+!/vendor/unidbg/unidbg-android/src/
 
 # Local research captures and probe outputs
 research/

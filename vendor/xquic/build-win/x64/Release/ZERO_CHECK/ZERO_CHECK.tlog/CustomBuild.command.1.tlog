@@ -1,0 +1,10 @@
+^C:\USERS\PC\IDEAPROJECTS\TAOBAO-SEARCH-UNIDBG\VENDOR\XQUIC\BUILD-WIN\CMAKEFILES\6C00D49EBCEF4FACF95066968411D30C\GENERATE.STAMP.RULE
+setlocal
+"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -SC:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/xquic -BC:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/xquic/build-win --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file C:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/xquic/build-win/xquic.sln
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

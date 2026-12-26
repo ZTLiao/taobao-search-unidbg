@@ -1,0 +1,4 @@
+C:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/xquic/build-win/CMakeFiles/xquic-static.dir
+C:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/xquic/build-win/CMakeFiles/xquic.dir
+C:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/xquic/build-win/CMakeFiles/ALL_BUILD.dir
+C:/Users/pc/IdeaProjects/taobao-search-unidbg/vendor/xquic/build-win/CMakeFiles/ZERO_CHECK.dir

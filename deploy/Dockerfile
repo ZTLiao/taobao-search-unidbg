@@ -5,24 +5,23 @@ FROM eclipse-temurin:17-jdk AS build
 WORKDIR /src
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential cmake python3 python3-pil \
+ && apt-get install -y --no-install-recommends build-essential cmake maven python3 python3-pil \
  && rm -rf /var/lib/apt/lists/*
 
 # 依赖与构建脚本先拷贝，利用镜像层缓存
 COPY pom.xml ./
-COPY tools/settings.xml ./tools/settings.xml
-COPY tools/maven ./tools/maven
 
-# 源码（含随包 APK 与 SG so）
+# 源码（含随包 APK 与 SG so；unidbg 仅拷贝 pom.xml build-helper 直接编译的源码与资源）
 COPY src ./src
 COPY config ./config
 COPY native-client ./native-client
 COPY vendor/libevent ./vendor/libevent
 COPY vendor/xquic ./vendor/xquic
+COPY vendor/unidbg/unidbg-api/src ./vendor/unidbg/unidbg-api/src
+COPY vendor/unidbg/unidbg-android/src ./vendor/unidbg/unidbg-android/src
 COPY tools ./tools
 
-RUN chmod +x tools/maven/bin/mvn \
- && tools/maven/bin/mvn -s tools/settings.xml -DskipTests package
+RUN mvn -B -DskipTests package
 
 # 编译 Linux 版 BoringSSL 静态库，并按 xquic FindSSL.cmake 的搜索路径放置
 RUN cmake -S vendor/xquic/third_party/boringssl -B build-linux/boringssl \
