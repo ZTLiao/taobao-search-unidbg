@@ -8,6 +8,7 @@ import com.taobao.search.model.ApiResponse;
 import com.taobao.search.sign.MtopTokenManager;
 import com.taobao.search.sign.SignerRouter;
 import com.taobao.search.sign.SignContext;
+import com.taobao.search.sign.LongWuaState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -65,6 +66,10 @@ public class MtopHttpClient {
 
     @Value("${mtop.app-version:" + TaobaoConstants.APP_VERSION + "}")
     private String appVersion;
+
+    /** App 协议页标识：必须与 SignContext extendParas 的 pageId/pageName 完全一致。 */
+    private static final String APP_PAGE_URL = "taobao://s.taobao.com/search";
+    private static final String APP_PAGE_NAME = "com.taobao.search.uniform.SearchActivity";
 
     @Autowired
     private SignerRouter signerRouter;
@@ -162,12 +167,33 @@ public class MtopHttpClient {
                     loginSession != null && loginSession.hasCookie() ? loginSession.cookieHeader() : null);
             // App 协议不用 H5 token：带 _m_h5_tk 会让网关按 H5 校验并与 app x-sign 冲突。
             if (appMode) finalCookie = stripH5Token(finalCookie);
+            finalCookie = stripTransientPunish(finalCookie);
+
+            String activeProfile = System.getProperty("sg.device.profile",
+                    System.getProperty("device.profile", ""));
+            // 长 wua 态与设备画像必须严格同源：cross-profile 拼接会让 293B x-mini-wua /
+            // x-gst / x-umt 与 utdid/deviceId/x-sign 内嵌 state40 指向不同设备，
+            // 网关直接 419 FAIL_SYS_USER_VALIDATE / bxpunish=1。发网关前 fail-fast。
+            LongWuaState longState = LongWuaState.requireCoherent(
+                    activeProfile, human.sessionUmt(), utdid, deviceId);
 
             // 设备身份三要素：签名 payload 与 HTTP 头必须共用同一组值，
             // 否则 native x-sign 校验 utdid/deviceId 不一致 -> FAIL_SYS_ILLEGAL_SIGN
             SignContext signCtx = new SignContext(utdid, deviceId, sid, uid, effTtid,
                     "openappkey=DEFAULT_AUTH", "27", human.sessionLat(), human.sessionLng())
-                    .withUmt(human.sessionUmt());
+                    .withUmt(longState != null ? longState.getXUmt() : human.sessionUmt());
+            if (appMode) {
+                signCtx.withPageId(APP_PAGE_URL).withPageName(APP_PAGE_NAME);
+            }
+            // 长 wua 同源态：所有 MTOP 请求（含图搜）都通过 70102 第 8 参透传 293B x-mini-wua，
+            // 由 SecurityGuardEngine.normalizeGst() 取同源 x-gst，避免图搜退回 101B 短 wua。
+            String miniWua = System.getProperty("sg.mini-wua", "");
+            if ((miniWua == null || miniWua.trim().isEmpty()) && longState != null) {
+                miniWua = longState.getXMiniWua();
+            }
+            if (miniWua != null && !miniWua.trim().isEmpty()) {
+                signCtx.withMiniWua(miniWua.trim());
+            }
             Map<String, String> sign = "h5".equals(backendUsed)
                     ? h5Signer.sign(api, version, appKey, t, data, token, finalCookie)
                     : signerRouter.sign(api, version, appKey, t, data, backend, token, finalCookie, signCtx);
@@ -192,8 +218,19 @@ public class MtopHttpClient {
             for (Map.Entry<String, String> e : sign.entrySet()) {
                 if (e.getKey().startsWith("x-")) headers.put(e.getKey(), e.getValue());
             }
+            // umt / x-umt 必须与签名上下文、data.riskControlInfo.umidToken 同源。
+            String effectiveUmt = sign.get("umt");
+            if (!notEmpty(effectiveUmt)) effectiveUmt = sign.get("x-umt");
+            if (!notEmpty(effectiveUmt)) effectiveUmt = signCtx.getUmt();
+            if (longState != null) {
+                if (!longState.getXUmt().equals(effectiveUmt)
+                        || !longState.getXUmt().equals(sign.get("x-umt"))) {
+                    throw new IllegalStateException("长 wua 同源性校验失败：x-umt=" + sign.get("x-umt")
+                            + " umt=" + effectiveUmt + " state.xUmt=" + longState.getXUmt());
+                }
+            }
             if (finalCookie != null && !finalCookie.isEmpty()) headers.put("Cookie", finalCookie);
-            if (loginSession != null && loginSession.isLoggedIn()) {
+            if (loginSession != null && loginSession.hasCompleteLogin()) {
                 // 已登录时 sid/uid 也应体现在签名上下文与头里，交由 signCtx 使用登录态 sid（若有）
                 log.debug("[{}] 携带登录态 Cookie keys={}", api, loginSession.cookieKeys());
             }
@@ -223,12 +260,12 @@ public class MtopHttpClient {
                 headers.put("x-app-conf-v", human.sessionAppConfV());
                 headers.put("x-c-traceid", traceId);
                 headers.put("x-falco-id", traceId);
-                headers.put("x-page-url", "taobao://s.taobao.com/search");
-                headers.put("x-page-name", "com.taobao.search.uniform.SearchActivity");
+                headers.put("x-page-url", APP_PAGE_URL);
+                headers.put("x-page-name", APP_PAGE_NAME);
                 headers.put("f-refer", "mtop");
                 headers.put("netType", "HSPA");
                 headers.put("nq", "3G");
-                headers.put("umt", human.sessionUmt());
+                headers.put("umt", effectiveUmt);
                 headers.put("x-utdid", utdid);
                 headers.put("x-devid", deviceId);
                 if (sid != null && !sid.isEmpty()) headers.put("x-sid", sid);
@@ -274,19 +311,23 @@ public class MtopHttpClient {
 
             ApiResponse parsed = parse(api, backendUsed, url, rr.body);
             String gatewayRet = classify(parsed.getRet());
+            boolean punished = "1".equals(rr.headers.get("bxpunish"))
+                    || rr.setCookies.toString().contains("x5secdata=")
+                    || String.valueOf(rr.headers.get("Location")).contains("/punish?");
             if ("RISK_CONTROL".equals(gatewayRet)
                     && "login".equalsIgnoreCase(rr.headers.get("bx-action"))) {
                 gatewayRet = "LOGIN_REQUIRED";
             }
-            String line = String.format("attempt#%d ret=%s tokenUpdated=%s token=%s",
-                    attempt, gatewayRet, tokenUpdated,
+            boolean tokenErr = "TOKEN_REQUIRED".equals(gatewayRet)
+                    || tokenManager.isTokenError(parsed.getRet());
+            // 命中 bixi 惩罚时不做任何自动重试：重发同一设备态只会放大风控窗口。
+            boolean retryable = handshakeEnabled && tokenErr && attempt < maxAttempts
+                    && !(punished && "RISK_CONTROL".equals(gatewayRet));
+            String line = String.format("attempt#%d ret=%s tokenUpdated=%s punished=%s token=%s",
+                    attempt, gatewayRet, tokenUpdated, punished,
                     tokenManager.hasToken() ? "present" : "none");
             trail.add(line);
             log.info("[{}] {}", api, line);
-
-            boolean tokenErr = "TOKEN_REQUIRED".equals(gatewayRet)
-                    || tokenManager.isTokenError(parsed.getRet());
-            boolean retryable = handshakeEnabled && tokenErr && attempt < maxAttempts;
 
             if (parsed.isSuccess()) {
                 return parsed.withDiagnostics("SUCCESS", tokenManager.source(),
@@ -512,6 +553,10 @@ public class MtopHttpClient {
         if (ret.startsWith("SUCCESS")) return "SUCCESS";
         if (tokenManager.isTokenError(ret)) return "TOKEN_REQUIRED";
         String r = ret.toUpperCase(Locale.ROOT);
+        if (r.contains("SESSION_EXPIRED") || r.contains("SESSION_INVALID")
+                || r.contains("LOGIN_EXPIRED") || r.contains("LOGIN_SESSION_EXPIRED")) {
+            return "SESSION_EXPIRED";
+        }
         if (r.contains("RGV587") || r.contains("USER_VALIDATE") || r.contains("SLIDE")
                 || r.contains("VERIFY") || r.contains("FORBIDDEN") || ret.contains("访问被拒绝")) {
             return "RISK_CONTROL";
@@ -532,6 +577,9 @@ public class MtopHttpClient {
             return "已触发 H5 token 握手但未通过：检查网关是否下发 _m_h5_tk(Set-Cookie)，"
                     + "或注入自有 token/cookie（mtop.token / 请求体 token）";
         }
+        if ("SESSION_EXPIRED".equals(gatewayRet)) {
+            return "缓存登录授权已过期，将清空持久化缓存并触发自动重新登录（优先 autoLoginToken，失败则重发短信验证码）。";
+        }
         if ("LOGIN_REQUIRED".equals(gatewayRet)) {
             return "淘宝要求登录态：注入已登录 Cookie（POST /api/token {\"cookie\":\"cookie2=...; unb=...\"}）"
                     + "或在已登录 App/浏览器会话中取 Cookie；游客 Cookie 不足以通过图片搜索。";
@@ -550,8 +598,16 @@ public class MtopHttpClient {
                         + "需更高保真设备指纹（umid/x-umt 当前为全零、DeviceInfoCapturer 采集为空）。"
                         + "App 协议模式 mtop.protocol=app + unidbg 后端已实测可穿越该层";
             }
-            return "命中网关风控（滑块/设备/账号校验）。这不属于签名层：需真实设备凭据与账号授权，"
-                    + "建议改用官方开放平台 API；本工程不提供风控绕过能力";
+            String punish = respHeaders == null ? "" : ("bxpunish=" + respHeaders.get("bxpunish")
+                    + " x5step=" + respHeaders.get("x5step")
+                    + " bx-retry=" + respHeaders.get("bx-retry"));
+            LongWuaState longState = LongWuaState.fromSystemProperty();
+            String wuaHint = longState == null ? "未启用长 wua 同源态"
+                    : "长 wua 设备态 " + longState.identitySummary()
+                      + "（xT=" + longState.getXT() + "，如已陈旧需重新采集/派生同源态）";
+            return "命中网关风控（" + punish + "）：" + wuaHint
+                    + "。x5secdata 为短时效挑战 Cookie，已在本地丢弃不长期缓存；"
+                    + "请在官方客户端/浏览器按提示完成验证后再重试，本工程不提供风控绕过能力";
         }
         if ("SIGN_REJECTED".equals(gatewayRet)) {
             return "签名未被网关认可。H5 使用 sign=MD5(token&t&appKey&data)；app 私有 x-sign "
@@ -645,6 +701,22 @@ public class MtopHttpClient {
             String p = part.trim();
             if (p.startsWith("_m_h5_tk=") || p.startsWith("_m_h5_tk_enc=")) continue;
             if (p.isEmpty()) continue;
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    /** 去掉 bixi 惩罚挑战短效 Cookie，避免后续请求持续携带 x5secdata。 */
+    private static String stripTransientPunish(String cookie) {
+        if (!notEmpty(cookie)) return cookie;
+        StringBuilder sb = new StringBuilder();
+        for (String part : cookie.split(";")) {
+            String p = part.trim();
+            int eq = p.indexOf('=');
+            if (eq <= 0) continue;
+            String k = p.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+            if ("x5secdata".equals(k) || "x5step".equals(k) || "bxuuid".equals(k)) continue;
             if (sb.length() > 0) sb.append("; ");
             sb.append(p);
         }

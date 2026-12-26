@@ -11,6 +11,9 @@ resources:
   - 04-service.yaml
   - 05-ingress.yaml
   - 06-hpa.yaml
+  - 07-pvc.yaml
 
-commonLabels:
-  app.kubernetes.io/part-of: taobao-search
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: taobao-search
+    includeSelectors: true

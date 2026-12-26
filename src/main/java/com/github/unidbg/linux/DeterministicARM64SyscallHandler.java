@@ -28,6 +28,124 @@ public class DeterministicARM64SyscallHandler extends ARM64SyscallHandler {
         super(svcMemory);
     }
 
+    // ===== 可选系统调用流水（研究/离线重放用，-Dsg.syscall.log=<path>） =====
+    // 记录每次 svc #0 进入前的 x0..x7 与 unidbg 处理后的返回 x0，供离线重放逐条回放
+    // 返回值（mmap 地址、clone tid、gettimeofday 结果等）。不设置属性时零开销。
+    private static java.io.BufferedWriter SYSLOG_WRITER;
+    private static String SYSLOG_PATH;
+    private static long SYSLOG_COUNT;
+
+    private static synchronized void syslogLine(String line, long maxLines) {
+        try {
+            String path = SYSLOG_PATH;
+            if (SYSLOG_WRITER == null) {
+                SYSLOG_WRITER = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
+                        new java.io.FileOutputStream(path, true), java.nio.charset.StandardCharsets.UTF_8));
+            }
+            if (SYSLOG_COUNT < maxLines) {
+                SYSLOG_WRITER.write(line);
+                SYSLOG_WRITER.newLine();
+                SYSLOG_WRITER.flush();
+                SYSLOG_COUNT++;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void hook(com.github.unidbg.arm.backend.Backend backend, int intno, int swi, Object user) {
+        String logPath = System.getProperty("sg.syscall.log");
+        if (logPath == null || logPath.isEmpty() || intno != com.github.unidbg.arm.ARMEmulator.EXCP_SWI) {
+            super.hook(backend, intno, swi, user);
+            return;
+        }
+        if (SYSLOG_PATH == null || !SYSLOG_PATH.equals(logPath)) {
+            SYSLOG_PATH = logPath;
+            SYSLOG_WRITER = null;
+            SYSLOG_COUNT = 0;
+        }
+        long[] pre = new long[8];
+        for (int i = 0; i < 8; i++) {
+            pre[i] = backend.reg_read(XREG_CONST[i]).longValue();
+        }
+        long nr = backend.reg_read(unicorn.Arm64Const.UC_ARM64_REG_X8).longValue();
+        // 研究/离线重放用：记录 syscall/Svc handler 对指针参数缓冲区的写入（如 fstatat 写 struct stat、
+        // gettimeofday 写 timeval 等），否则重放只有 x0 返回值会让后续计算分叉。
+        byte[][] preMem = new byte[4][];
+        for (int i = 0; i < 4; i++) {
+            preMem[i] = readQuiet(backend, pre[i], 192);
+        }
+        super.hook(backend, intno, swi, user);
+        long ret = backend.reg_read(unicorn.Arm64Const.UC_ARM64_REG_X0).longValue();
+        StringBuilder mw = new StringBuilder();
+        for (int i = 0; i < 4; i++) {
+            if (preMem[i] == null) continue;
+            byte[] post = readQuiet(backend, pre[i], preMem[i].length);
+            if (post == null) continue;
+            int first = -1, last = -1;
+            for (int j = 0; j < preMem[i].length && j < post.length; j++) {
+                if (preMem[i][j] != post[j]) {
+                    if (first < 0) first = j;
+                    last = j;
+                }
+            }
+            if (first < 0) continue;
+            StringBuilder hx = new StringBuilder((last - first + 1) * 2);
+            for (int j = first; j <= last; j++) {
+                hx.append(Character.forDigit((post[j] >> 4) & 0xf, 16));
+                hx.append(Character.forDigit(post[j] & 0xf, 16));
+            }
+            mw.append(",[\"").append(Long.toHexString(pre[i])).append("\",")
+                    .append(first).append(",\"").append(hx).append("\"]");
+        }
+        long maxLines = Long.getLong("sg.syscall.log.max", 500000L);
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("{\"swi\":").append(swi).append(",\"nr\":").append(nr).append(",\"pre\":[");
+        for (int i = 0; i < 8; i++) {
+            if (i > 0) sb.append(',');
+            sb.append('"').append(Long.toHexString(pre[i])).append('"');
+        }
+        sb.append("],\"ret\":\"").append(Long.toHexString(ret)).append('"');
+        if (mw.length() > 0) {
+            sb.append(",\"mw\":[").append(mw.substring(1)).append("]");
+        }
+        // handler 新分配的返回缓冲区（如 GetStringUTFChars 的 UTF-8 拷贝）不在 getMemoryMap 里，
+        // 记录返回指针处内容，重放时按需映射并写入。
+        byte[] rm = readQuiet(backend, ret, 256);
+        if (rm != null && rm.length > 0) {
+            sb.append(",\"rm\":[\"").append(Long.toHexString(ret)).append("\",\"");
+            for (byte b : rm) {
+                sb.append(Character.forDigit((b >> 4) & 0xf, 16));
+                sb.append(Character.forDigit(b & 0xf, 16));
+            }
+            sb.append("\"]");
+        }
+        sb.append(",\"hits\":").append(AVMP_HITS).append('}');
+        syslogLine(sb.toString(), maxLines);
+    }
+
+    /** 尽力读取 [addr, addr+len)（不跨页、不可读返回 null），供 syscall 写前后对比。 */
+    private static byte[] readQuiet(com.github.unidbg.arm.backend.Backend backend, long addr, int len) {
+        if (addr < 0x1000L || addr >= 0x0000800000000000L) return null;
+        int max = (int) Math.min((long) len, 0x1000L - (addr & 0xfffL));
+        if (max <= 0) return null;
+        try {
+            return backend.mem_read(addr, max);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static final int[] XREG_CONST = new int[]{
+            unicorn.Arm64Const.UC_ARM64_REG_X0, unicorn.Arm64Const.UC_ARM64_REG_X1,
+            unicorn.Arm64Const.UC_ARM64_REG_X2, unicorn.Arm64Const.UC_ARM64_REG_X3,
+            unicorn.Arm64Const.UC_ARM64_REG_X4, unicorn.Arm64Const.UC_ARM64_REG_X5,
+            unicorn.Arm64Const.UC_ARM64_REG_X6, unicorn.Arm64Const.UC_ARM64_REG_X7
+    };
+
+    /** 探针维护的当前 AVMP tail 命中计数（未启用探针时为 -1），用于给 syscall 流水标注采集步。 */
+    public static volatile long AVMP_HITS = -1L;
+
     private static final java.util.concurrent.atomic.AtomicInteger GR_CALLS =
             new java.util.concurrent.atomic.AtomicInteger();
 
@@ -110,6 +228,17 @@ public class DeterministicARM64SyscallHandler extends ARM64SyscallHandler {
                     nr, x0, x0, x1, x1, x2, x2, x3, x3,
                     bk.reg_read(unicorn.Arm64Const.UC_ARM64_REG_X30).longValue()));
         }
+        // 172 = __NR_getpid：unidbg 返回 JVM pid & 0x7fff（每次进程运行都不同），
+        // SG 的熵池/白盒运行态会吸收它 → 同输入两次运行 x-sign nonce 仍不同。
+        // 显式设置 -Dsg.fixed.pid=<n> 后固定返回值，使整轮签名的中间态可逐字节复现。
+        if (nr == 172) {
+            String fixedPid = System.getProperty("sg.fixed.pid");
+            if (fixedPid != null && !fixedPid.isEmpty()) {
+                bk.reg_write(unicorn.Arm64Const.UC_ARM64_REG_X0, Long.parseLong(fixedPid));
+                return true;
+            }
+        }
+
         // 232 = __NR_mincore(addr, len, vec)：写满常驻页位图并返回 0。
         // SG 后台设备采集线程用它探测 /proc/self/maps 对应页是否在内存，
         // 未实现时父类不写 x0，导致 addr 被当成正值错误返回、vec 保持脏数据。

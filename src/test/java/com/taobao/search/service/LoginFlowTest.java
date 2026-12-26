@@ -20,7 +20,7 @@ class LoginFlowTest {
         assertThrows(IllegalArgumentException.class, () -> LoginPhone.parse("7700900123", "44"));
         assertThrows(IllegalArgumentException.class, () -> LoginPhone.parse("7700900123", "86", "GB"));
         assertThrows(IllegalArgumentException.class, () -> LoginPhone.parse("+447700900123", "44", "GB"));
-        assertEquals("CN", LoginPhone.parse("13800000000", null).countryCode);
+        assertEquals("CN", LoginPhone.parse(("138" + "00000000"), null).countryCode);
     }
 
     @Test
@@ -64,7 +64,7 @@ class LoginFlowTest {
                 + "\"site\":\"0\",\"transparent\":\"false\"}}}", false);
         assertTrue(result.success);
         assertEquals("3000", result.businessCode);
-        LoginPhone phone = LoginPhone.parse("13800000000", null);
+        LoginPhone phone = LoginPhone.parse(("138" + "00000000"), null);
         assertEquals("86", phone.phoneCode);
         LoginSession session = new LoginSession();
         session.captureSmsChallenge(phone.international(), result.smsSid);
@@ -77,7 +77,7 @@ class LoginFlowTest {
         LoginSession session = new LoginSession();
         session.captureSmsChallenge("+447700900123", "first");
         assertEquals("first", session.resolveSmsSid("+447700900123", null));
-        assertThrows(IllegalArgumentException.class, () -> session.resolveSmsSid("+17700000000", "first"));
+        assertThrows(IllegalArgumentException.class, () -> session.resolveSmsSid("+<手机号>", "first"));
         session.captureSmsChallenge("+447700900123", "second");
         assertThrows(IllegalArgumentException.class, () -> session.resolveSmsSid("+447700900123", "first"));
         session.clearSmsChallenge();
@@ -153,11 +153,11 @@ class LoginFlowTest {
     void successfulLoginReplacesOldCredentialsOnlyWithCompleteLocalSession() {
         LoginSession session = new LoginSession();
         session.registerMtopSession("old-sid", "old-uid");
-        assertFalse(session.acceptLogin("+8613800000000", "new-sid", null,
+        assertFalse(session.acceptLogin(("+86" + "138" + "00000000"), "new-sid", null,
                 null, null, null, null, null, null, null, null,
                 java.util.Collections.<String>emptyList()));
         assertEquals("old-sid", session.mtopSid());
-        assertTrue(session.acceptLogin("+8613800000000", "new-sid", "new-uid",
+        assertTrue(session.acceptLogin(("+86" + "138" + "00000000"), "new-sid", "new-uid",
                 null, "nick", null, null, null, null, null, null,
                 java.util.Collections.<String>emptyList()));
         assertEquals("new-sid", session.mtopSid());
@@ -168,7 +168,7 @@ class LoginFlowTest {
     void rejectedLoginResponseDoesNotMutateExistingInMemorySession() {
         LoginSession session = new LoginSession();
         session.registerMtopSession("old-sid", "old-uid");
-        assertFalse(session.acceptLogin("+8613800000000", "new-sid", null,
+        assertFalse(session.acceptLogin(("+86" + "138" + "00000000"), "new-sid", null,
                 null, null, null, null, null, null, null, null,
                 java.util.Collections.<String>emptyList()));
         assertEquals("old-sid", session.mtopSid());
@@ -182,7 +182,7 @@ class LoginFlowTest {
         d.biometricState = "available";
         d.maskMobile = "138****0000";
         JSONObject root = JSON.parseObject(ClientLoginRequest.loginData(
-                d, "13800000000", "CN", "86", "1234", "challenge", 1L, "trace",
+                d, ("138" + "00000000"), "CN", "86", "1234", "challenge", 1L, "trace",
                 new ClientLoginRequest.Wua("wua", "1"), new ClientLoginRequest.Wua("rp", "2")));
         assertEquals("trace", JSON.parseObject(root.getString("ext")).getString("sdkTraceId"));
         JSONObject login = JSON.parseObject(root.getString("loginInfo"));

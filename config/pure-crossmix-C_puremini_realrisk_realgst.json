@@ -1,0 +1,24 @@
+{
+  "_source": "target/real-h3-capture2.log + target/diag-real-body.json (x-t=1798186558, x-c-traceid=7jhL3GDx)",
+  "xT": "1798186558",
+  "xTraceId": "7jhL3GDx",
+  "xMiniWua": "akAQmrqc42HIk9NnnIRJXf9dt3q8vIPoBWRRthMFYauCGPbaMwCaM0cWobOK5YKmxh9DBRGzQWIQUAa69PS1Qj7V/H2UFdYPZfOtEF8zZv3UoWzSVMj6XFPPHD0/5OFAfNawvEgcZcDvgVM2ztSAdAaFJrcTcXwwCY/EiAZ3c7Fvjj8UySCXl8rU+SgAriVm7luPZOqaIWEGLbi26hN0TEqDJcI4QHkwMhw8itwfRK4epJ5vSm5vLHEmGDpWsPbeK2/EUvEYv3iYf7ZXQfqUzAnNtcQMRm4X3tRQ=",
+  "riskWua": "FKr2_oDmcGog276ggQGkBVBXPcQJ/20JcUQ6HuLcrCjwRDESOibF8KrOsWu2ytWb1ba00gGTKTgngf2egFrW6AMngKwSvtAHejxPaN8jeUIq6BHujoRg7jTHgHpRrNmxynsHWxeZzKQAhGGMpXrhHI9jneSiY8DRGZju6zXN9XgZwQC4yvNpJHvDZR8DSkPKfHMONbLOQ3/qXNi05DDhJUmxKcnaI4yJLAV+q47qe7BPANt3PZ7p+7C5ClFysA3OOwdd2xQz80Y2+kKiW8lwdxFEzKA==",
+  "xGst": "Mz90t24umoWHfeJUPfrR8izPEZO3Xo1cIt6nKNqmcEXhgQy6Wt/oZponTUA=",
+  "xUmt": "2q0B2HhLPLLt6gKirNzcROVDPeMp9kQe",
+  "xSgext": "JBRolGMEU95kMYJKz/ISpZRZpFmjULdZoVitX7dapUu3WaNRrFmsXqRRokukXqMMoFikWKNarFytWKQMt1mhS6Zbt1ikS6RYpFi3WLdZt1q3WbdZt1m3W7dYt1+3WrdYt1i3WLdYt1i3WLdYt0vxS6RLpEvxXvIKpFq3WKRYpFi3WLddrVy3WLdLp0ulS6dLpEukIP1Zt1i3SLRI8Ui0SKRLpDfVH+Mr1g/VLNUqrCncH9Upy1HLWblZuTf1N6ZOoE6hX8sKy1mtW7lZuVi5XLlQuVmkRaZOpU6kTqVOpUWlRaVfrVClWK1do1myX7Jcok6kN/A3owOtBcRa7DmsHthcyw7LW7lZuVi5UblZpVunN6Vay1m5ULlRrV3LWac31Q/VKdUp1SnVKdUp1SnVKdUp1SnVKdUp1SnVKctZoDfVD9Ut1TnVKdYf1SnVDfU8xSPtAdU51SnSD+c+1SnWDvMp1R3VIfUloiusXM0mzgHbKcUD1w67R9Up1VHVKe4+pCTtEONf8yDVLtUp0g/NLNcP2SzVKdU51ynCAt1Y9izYKecpxzmgKuEK7CnmI90q1SnVVbIS2BDVGt8h1inVKak3pV7LWMtZ9jeiW7lYy1n3N6VRp06kTqJOpVnwC7JZpg32TvAMpE6iXLJYslGkTqJRpk6lN6UMy1mlX6NOpTelDcterFG5XqxRy1qkN6RFpjemW8tZrVuyRaVGpFikWLJfsliyWLJZpU6kTqROpE6kTqVQy1qgN6VFpEWlXLlYuVi5WLlYuVi5WLlYy1unN6Q3plDLKeMp+F3+Pak3p1nLKfcM7SmsLMQr9impN6ZRyynwR/4qpiKmX9k4xgXlPak3p1rLD+cD8Fz2Q8dZ1wb4D+NVqTenXMsp8zDlDK0N/SnVOdUq1SnVKdUp1SrfJN9bpT3QLNgL517VJ/YY3hn6Nw==",
+  "xSign": "azYBCM007xAAvM/POnt72PQ4oytunM/Mxzuu6nhSAOWSZh/RSEh8B+ESb+blAQIIgZj8Ev1Tq40sdsuIbIWLyJ54mVyPw1hs/5zPzM",
+  "lengths": {
+    "xMiniWua": 293,
+    "xMiniWuaRaw": 219,
+    "riskWua": 285,
+    "riskWuaRaw": 212,
+    "xGst": 60,
+    "xGstRaw": 44,
+    "xUmt": 32,
+    "xUmtRaw": 24
+  },
+  "_profile": "",
+  "_profile_fingerprint": "2q0B2HhLPLLt6gKirNzcROVDPeMp9kQe",
+  "_note": "field isolation C_puremini_realrisk_realgst"
+}

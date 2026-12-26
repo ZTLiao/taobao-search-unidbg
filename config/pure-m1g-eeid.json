@@ -1,0 +1,15 @@
+{
+  "key20": "96baa2e460c51cae62faed0458a570cd925b6675",
+  "cipher128": "78aadf419dd7d49ff50d69465a8180f272cac7ff23cb85e8afaa2684e82bbce5d7bd58145742fda10cb5a380893c85978c2f43d91b09db15b54303e62a1c2026bb47e275a25d68fe3a425f414df89792ffb0a914fbd33adc74ba1fac3233318006987a337806b6cf1b872973946885637b28c40ee1d8097342a06c2666e93c3f",
+  "m1g_b64": "M1gxwJD9pNku44GlyO4EgLqbMJZSOilVdZBmPJor2LrkN7A8AHMDWIPtdcrtok976XG+4zh1fRh07w0v46+BrnnNpUJ5/QW1QEgHYTekcC+itg==",
+  "m1g_raw82": "335831c090fda4d92ee381a5c8ee0480ba9b3096523a29557590663c9a2bd8bae437b03c0073035883ed75caeda24f7be971bee338757d1874ef0d2fe3af81ae79cda54279fd05b54048076137a4702fa2b6",
+  "eeid": "a_10_193_M1gxwJD9pNku44GlyO4EgLqbMJZSOilVdZBmPJor2LrkN7A8AHMDWIPtdcrtok976XG+4zh1fRh07w0v46+BrnnNpUJ5/QW1QEgHYTekcC+itg==_0_uc1-0-0-0",
+  "lengths": {
+    "key20": 20,
+    "cipher128": 128,
+    "m1g_b64": 112,
+    "m1g_raw82": 82,
+    "eeid": 133
+  },
+  "prefix": "a_10_193_"
+}

@@ -38,7 +38,7 @@ def load_samples(pattern: str):
         yield path, bundle
 
 
-def audit_one(asset, bundle):
+def audit_one(asset, bundle, state=None, require_full=False):
     out_idx = [int(e[-1]) for e in asset.get("out", [])]
     expected = str(bundle.get("x-sign", ""))
     c434 = bytes.fromhex(bundle["c434"])
@@ -46,25 +46,41 @@ def audit_one(asset, bundle):
     if asset.get("input_mode") == "digest_input":
         digest_input = (str(bundle.get("a1", "")) + "&" + str(bundle.get("x-mini-wua", ""))
                         + "&&" + str(bundle.get("x-sgext", ""))).encode("utf-8")
-    got = px.transform(c434, asset, digest_input)
+    got = px.transform(c434, asset, digest_input, state=state)
     total = len(out_idx)
     matched = 0
     mismatch = []
     for i in out_idx:
-        if i < len(expected) and got[i] == expected[i]:
+        if i < len(expected) and i < len(got) and got[i] == expected[i]:
             matched += 1
         else:
             mismatch.append({"index": i,
                              "got": got[i] if i < len(got) else None,
                              "expected": expected[i] if i < len(expected) else None})
+    full_match = got == expected
+    full_count = sum(1 for a, b in zip(got, expected) if a == b)
     return {
         "matched": matched,
         "total": total,
-        "pass": matched == total and total > 0,
+        "pass": (full_match if require_full else (matched == total and total > 0)),
+        "full_match": full_match,
+        "full_matched": full_count,
+        "full_total": len(expected),
         "got_dynamic": got[min(out_idx):max(out_idx) + 1] if out_idx else "",
         "expected_dynamic": expected[min(out_idx):max(out_idx) + 1] if out_idx else "",
         "mismatch": mismatch,
     }
+
+
+def sample_key(path: str) -> str:
+    base = os.path.basename(path)
+    if base == "sign-input.json":
+        return os.path.basename(os.path.dirname(path))
+    stem = os.path.splitext(base)[0]
+    for pre in ("sign-input-s3p-", "sign-input-probe-", "sign-input-"):
+        if stem.startswith(pre):
+            return stem[len(pre):]
+    return stem
 
 
 def main():
@@ -72,7 +88,15 @@ def main():
     ap.add_argument("--prog", required=True)
     ap.add_argument("--samples", default="target/*/sign-input.json")
     ap.add_argument("--out", default="target/prog-holdout-audit.json")
+    ap.add_argument("--state-map", default="",
+                    help="JSON: 样本名 -> 40B state hex（input_mode=c434_state40 必填）")
+    ap.add_argument("--require-full", action="store_true",
+                    help="按完整 x-sign 全字符相等判 PASS（默认只查 OUT 声明下标）")
     args = ap.parse_args()
+    state_map = {}
+    if args.state_map:
+        with open(args.state_map, encoding="utf-8") as f:
+            state_map = json.load(f)
 
     with open(args.prog, encoding="utf-8") as f:
         asset = json.load(f)
@@ -85,19 +109,24 @@ def main():
 
     rows = []
     for path, b in load_samples(args.samples):
-        name = os.path.basename(os.path.dirname(path))
-        r = audit_one(asset, b)
+        name = sample_key(path)
+        state_hex = state_map.get(name)
+        state = bytes.fromhex(state_hex) if state_hex else None
+        if asset.get("input_mode") == "c434_state40" and state is None:
+            raise SystemExit("state-map 缺少样本 %s 的 40B state" % name)
+        r = audit_one(asset, b, state=state, require_full=args.require_full)
         appended = ("&" + str(b.get("x-mini-wua", "")) + "&&" + str(b.get("x-sgext", ""))).encode("utf-8")
         app_sha = hashlib.sha256(appended).hexdigest()
         same_static = (expected_t is None or str(b.get("t")) == str(expected_t))
         if expected_app:
             same_static = same_static and (app_sha == expected_app)
-        row = {"sample": name, "t": b.get("t"), "same_static_state": same_static}
+        row = {"sample": name, "t": b.get("t"), "state": state_hex,
+               "same_static_state": same_static, "full_match": r["full_match"]}
         row.update(r)
         rows.append(row)
-        print("  %-12s %2d/%2d %-4s static=%s got=%s exp=%s"
-              % (name, r["matched"], r["total"], "PASS" if r["pass"] else "FAIL",
-                 "Y" if same_static else "N", r["got_dynamic"], r["expected_dynamic"]))
+        print("  %-14s %2d/%2d full=%d/%d %-4s static=%s"
+              % (name, r["matched"], r["total"], r["full_matched"], r["full_total"],
+                 "PASS" if r["pass"] else "FAIL", "Y" if same_static else "N"))
 
     same = [x for x in rows if x["same_static_state"]]
     diff = [x for x in rows if not x["same_static_state"]]

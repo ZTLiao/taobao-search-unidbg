@@ -45,7 +45,7 @@ public final class ClientLoginRequest {
         public String deviceId;
         public String appVersion = "10.69.10";
         public String sdkVersion = "android_5.3.15";
-        public String deviceModel = "Pixel 2";
+        public String deviceModel = "Pixel 4 XL";
         public String deviceBrand = "google";
         /** 登录信息的 Build.BRAND；真机 riskControlInfo.deviceBrand 可与之不同。 */
         public String loginDeviceBrand = "";

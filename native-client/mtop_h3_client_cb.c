@@ -198,9 +198,11 @@ xqc_mini_cli_h3_request_read_notify(xqc_h3_request_t *h3_request,
 
     /* accumulate received body across recv rounds into a static buffer */
     {
-        static char body_accum[XQC_MAX_BUFF_SIZE];
+        /* MTOP 业务响应（如拍立淘）可能是数百 KB，XQC_MAX_BUFF_SIZE(4096) 远不够；
+           同时原实现每次回调都把 body_accum_len 清零，导致只落盘最后一个分片。 */
+        static char body_accum[4 * 1024 * 1024];
         static size_t body_accum_len = 0;
-        body_accum_len = 0;
+        if (user_stream->recv_body_len == 0) body_accum_len = 0;
         do {
             read = xqc_h3_request_recv_body(h3_request, recv_buff, recv_buff_size, &fin);
             if (read == -XQC_EAGAIN) {

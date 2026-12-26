@@ -18,8 +18,8 @@
 
 SMSOnline 本轮具体候选：
 
-- `+86 16288493729`：[收件页](https://www.smsonline.cloud/free_sms_number/+8616288493729)，标记 ACTIVE，来源 anonymous(Community)；检查时最近消息时间 2026-12-02 11:25:51，页面显示约 3 分钟前。最新 15 条未发现淘宝短信。
-- `+86 16284392664`：[收件页](https://www.smsonline.cloud/free_sms_number/+8616284392664)，标记 ACTIVE，来源 SMSOnline(Official)；检查时最近消息时间 2026-12-02 11:26:51，页面显示约 2 分钟前。最新 15 条未发现淘宝短信。来源与运营商标签均为网站自报。
+- `+86 <手机号>`：[收件页](https://www.smsonline.cloud/free_sms_number/+8616288493729)，标记 ACTIVE，来源 anonymous(Community)；检查时最近消息时间 2026-12-02 11:25:51，页面显示约 3 分钟前。最新 15 条未发现淘宝短信。
+- `+86 <手机号>`：[收件页](https://www.smsonline.cloud/free_sms_number/+8616284392664)，标记 ACTIVE，来源 SMSOnline(Official)；检查时最近消息时间 2026-12-02 11:26:51，页面显示约 2 分钟前。最新 15 条未发现淘宝短信。来源与运营商标签均为网站自报。
 
 初次筛选时仅核实免费访问、候选号码及页面接收活动。随后用户授权实际测试，已对上述两个候选各发码一次：均返回网关 `SUCCESS`、业务码 `3000`，App 进入验证码页，但截至 12:03:26 的收件页检查未发现淘宝短信，也未提交验证码或取得会话。完整流程和观察窗口见 [MAINLAND_SMS_LOGIN.md](MAINLAND_SMS_LOGIN.md)。没有使用其他用户的验证码；暂未取得“免费候选完成新账号注册”的成功证据。
 

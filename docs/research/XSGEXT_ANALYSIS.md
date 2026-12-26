@@ -5416,7 +5416,7 @@ UVM byte-load handler，但尚未证明它们是同一数据源。下一步应�
 `PureServerSignExport` 的 data 内部字段是转义形式 `\"loginId\":\"...\"`，
 旧正则按真实引号匹配（`("loginId"\s*:\s*")`），**静默失配**。后果：
 
-- 历次导出手机号始终是源 data 里的旧号 `15651173020`，`-Dexport.phone` 从未生效；
+- 历次导出手机号始终是源 data 里的旧号 `<手机号>`，`-Dexport.phone` 从未生效；
 - data 内 t 未刷新，与签名 t 相差约 27 小时；
 - 用户要求的 `[REDACTED_PHONE]` 从未真正进入签名输入。
 
@@ -5455,7 +5455,7 @@ UVM byte-load handler，但尚未证明它们是同一数据源。下一步应�
 - **419 风控层**：`bxpunish=1` + `x5secdata` 滑块
   （`sec.taobao1111.com/_____tmd_____/punish?x5step=2`），出口 IP 被标记，
   属外部网络环境，需风控冷却或换干净出口 IP。
-- **业务层**：旧号 `15651173020` 曾 `FAIL_BIZ_IV_BIZ_ERROR`（短信额度上限），
+- **业务层**：旧号 `<手机号>` 曾 `FAIL_BIZ_IV_BIZ_ERROR`（短信额度上限），
   新号 `[REDACTED_PHONE]` 额度未消耗，待 IP 风控解除后单次低频重放即可验收。
 
 结论（纠错后）：纯服务端模拟客户端登录**尚未通过验收**。当前被风控拦截在验签之前，

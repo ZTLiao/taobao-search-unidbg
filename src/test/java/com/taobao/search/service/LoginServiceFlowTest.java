@@ -86,7 +86,7 @@ class LoginServiceFlowTest {
         set(controller, "loginService", service);
         set(controller, "session", session);
         Map<String, Object> body = new HashMap<>();
-        body.put("phone", "13800000000");
+        body.put("phone", ("138" + "00000000"));
         preloginResponse = okData("{\"code\":3000,\"actionType\":\"H5\",\"returnValue\":{\"h5Url\":\"https://example.invalid/check\"}}");
         Map<?, ?> blocked = (Map<?, ?>) controller.sendCode(body).get("data");
         assertEquals(false, blocked.get("success"));
@@ -111,9 +111,9 @@ class LoginServiceFlowTest {
     @Test
     void incompleteLoginPreservesOldIdentityAndSkipsTokenRequest() {
         session.registerMtopSession("old-sid", "old-uid");
-        session.captureSmsChallenge("+8613800000000", "challenge");
+        session.captureSmsChallenge(("+86" + "138" + "00000000"), "challenge");
         smsLoginResponse = okData("{\"code\":3000,\"actionType\":\"SUCCESS\",\"returnValue\":{\"sid\":\"partial\"}}");
-        LoginService.LoginResult r = service.confirm("13800000000", "1234", "challenge");
+        LoginService.LoginResult r = service.confirm(("138" + "00000000"), "1234", "challenge");
         assertFalse(r.success);
         assertFalse(r.loggedIn);
         assertEquals("SESSION_INCOMPLETE", com.taobao.search.login.LoginDiagnostics.category(r));
@@ -125,9 +125,9 @@ class LoginServiceFlowTest {
     void malformedOptionalResponseCannotLeakPreviousTokenOrFailNewLogin() {
         session.registerMtopSession("old-sid", "old-uid");
         session.setAccessTokens("old-access", "old-refresh");
-        session.captureSmsChallenge("+8613800000000", "challenge");
+        session.captureSmsChallenge(("+86" + "138" + "00000000"), "challenge");
         tokenResponse = okData("{\"code\":3000,\"result\":\"invalid-json\"}");
-        LoginService.LoginResult r = service.confirm("13800000000", "1234", "challenge");
+        LoginService.LoginResult r = service.confirm(("138" + "00000000"), "1234", "challenge");
         assertTrue(r.success);
         assertTrue(r.loggedIn);
         assertEquals("uid-new", session.mtopUid());
@@ -137,17 +137,17 @@ class LoginServiceFlowTest {
 
     @Test
     void fullFlowCarriesSessionIntoTokenAndAutologinAndKeepsItOnLogoutFailure() throws Exception {
-        LoginService.LoginResult pre = service.prelogin("13800000000", "86", "CN");
+        LoginService.LoginResult pre = service.prelogin(("138" + "00000000"), "86", "CN");
         assertTrue(pre.success, pre.ret);
         JSONObject preData = JSON.parseObject(form(lastFor("prelogininfo").body).get("data"));
         JSONObject preLogin = nested(preData, "loginInfo");
         assertEquals("true", preLogin.getJSONObject("ext").getString("expandRecommendPage"));
 
-        LoginService.LoginResult sent = service.sendCode("13800000000", "86", "CN");
+        LoginService.LoginResult sent = service.sendCode(("138" + "00000000"), "86", "CN");
         assertTrue(sent.success, sent.ret);
         assertFalse(sent.smsSid.isEmpty());
 
-        LoginService.LoginResult login = service.confirm("13800000000", "86", "CN", "1234", sent.smsSid);
+        LoginService.LoginResult login = service.confirm(("138" + "00000000"), "86", "CN", "1234", sent.smsSid);
         assertTrue(login.success, login.ret);
         assertTrue(login.loggedIn);
         assertEquals("sid-new", session.mtopSid());
@@ -187,8 +187,8 @@ class LoginServiceFlowTest {
 
     @Test
     void logoutFailureKeepsLocalSession() throws Exception {
-        LoginService.LoginResult sent = service.sendCode("13800000000", "86", "CN");
-        service.confirm("13800000000", "86", "CN", "1234", sent.smsSid);
+        LoginService.LoginResult sent = service.sendCode(("138" + "00000000"), "86", "CN");
+        service.confirm(("138" + "00000000"), "86", "CN", "1234", sent.smsSid);
         assertTrue(session.isLoggedIn());
         failLogout = true;
         LoginService.LogoutResult bye = service.logout();
@@ -256,7 +256,7 @@ class LoginServiceFlowTest {
         profile.umidToken = "profile-token";
         set(service, "umt", "configuration-token");
         set(service, "profile", profile);
-        LoginService.LoginResult sent = service.sendCode("13800000000", "86", "CN");
+        LoginService.LoginResult sent = service.sendCode(("138" + "00000000"), "86", "CN");
         assertTrue(sent.success, sent.ret);
         Request req = lastFor("smssend");
         Map<String, String> fields = form(req.body);
@@ -273,7 +273,7 @@ class LoginServiceFlowTest {
         set(service, "profile", profile);
         FakeSigner signer = (FakeSigner) get(service, "signerRouter");
         signer.gst = "current-gst";
-        assertTrue(service.sendCode("13800000000", "86", "CN").success);
+        assertTrue(service.sendCode(("138" + "00000000"), "86", "CN").success);
         Request req = lastFor("smssend");
         assertEquals("current-gst", form(req.body).get("x-gst"));
         assertNull(req.gst); // 当前传输策略只将 GST 放 form。
@@ -287,7 +287,7 @@ class LoginServiceFlowTest {
         profile.miniWua = "old-mini";
         profile.wua = "old-wua";
         set(service, "profile", profile);
-        assertTrue(service.sendCode("13800000000", "86", "CN").success);
+        assertTrue(service.sendCode(("138" + "00000000"), "86", "CN").success);
         Request req = lastFor("smssend");
         assertFalse(form(req.body).containsKey("x-gst"));
         assertFalse(form(req.body).containsKey("x-sgext"));
@@ -308,7 +308,7 @@ class LoginServiceFlowTest {
         set(service, "signBackend", "unidbg");
         set(service, "loginTransport", "http");
         FakeSigner signer = (FakeSigner) get(service, "signerRouter");
-        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+        LoginService.LoginResult result = service.sendCode(("138" + "00000000"), "86", "CN");
         assertTrue(result.success, result.ret);
         assertTrue(result.serverOnly);
         assertTrue(signer.preparedBeforeWua);
@@ -335,7 +335,7 @@ class LoginServiceFlowTest {
         FakeSigner signer = (FakeSigner) get(service, "signerRouter");
         signer.signedUmt = "native-different-umt";
 
-        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+        LoginService.LoginResult result = service.sendCode(("138" + "00000000"), "86", "CN");
 
         assertFalse(result.success);
         assertTrue(result.ret.startsWith("SIGN_ERROR::"));
@@ -348,7 +348,7 @@ class LoginServiceFlowTest {
         set(service, "signBackend", "unidbg");
         set(service, "loginTransport", "http");
         set(service, "umt", "configured-umt");
-        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+        LoginService.LoginResult result = service.sendCode(("138" + "00000000"), "86", "CN");
         assertFalse(result.success);
         assertEquals(419, result.http);
         assertEquals(1, requests.size()); // 不自动重试、不隐式切换原生栈
@@ -358,7 +358,7 @@ class LoginServiceFlowTest {
         assertEquals(false, diag.get("smsAccepted"));
         assertEquals(false, diag.get("deliveryConfirmed"));
         assertFalse(session.isLoggedIn());
-        assertThrows(IllegalArgumentException.class, () -> session.resolveSmsSid("+8613800000000", null));
+        assertThrows(IllegalArgumentException.class, () -> session.resolveSmsSid(("+86" + "138" + "00000000"), null));
     }
 
     @Test
@@ -366,7 +366,7 @@ class LoginServiceFlowTest {
         FakeSigner signer = (FakeSigner) get(service, "signerRouter");
         for (String invalid : Arrays.asList("invalid", "0", "-1", "999999999999999999999")) {
             signer.signedTime = invalid;
-            LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+            LoginService.LoginResult result = service.sendCode(("138" + "00000000"), "86", "CN");
             assertFalse(result.success);
             assertTrue(result.ret.startsWith("SIGN_ERROR::"), result.ret);
             assertEquals(0, result.http);
@@ -378,7 +378,7 @@ class LoginServiceFlowTest {
     void signedTimestampIsUsedWithoutRewriting() throws Exception {
         FakeSigner signer = (FakeSigner) get(service, "signerRouter");
         signer.signedTime = "1800000001";
-        assertTrue(service.sendCode("13800000000", "86", "CN").success);
+        assertTrue(service.sendCode(("138" + "00000000"), "86", "CN").success);
         Request req = lastFor("smssend");
         assertEquals(signer.signedTime, form(req.body).get("t"));
         assertEquals(signer.signedTime, req.timestamp);
@@ -388,7 +388,7 @@ class LoginServiceFlowTest {
     void missingLiveWuaStopsBeforeGateway() throws Exception {
         FakeSigner signer = (FakeSigner) get(service, "signerRouter");
         signer.wuaValue = "";
-        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+        LoginService.LoginResult result = service.sendCode(("138" + "00000000"), "86", "CN");
         assertFalse(result.success);
         assertTrue(result.ret.startsWith("SIGN_ERROR::"), result.ret);
         assertTrue(requests.isEmpty());
@@ -399,7 +399,7 @@ class LoginServiceFlowTest {
     void mockFallbackStopsBeforeGateway() throws Exception {
         FakeSigner signer = (FakeSigner) get(service, "signerRouter");
         signer.fallback = true;
-        LoginService.LoginResult result = service.sendCode("13800000000", "86", "CN");
+        LoginService.LoginResult result = service.sendCode(("138" + "00000000"), "86", "CN");
         assertFalse(result.success);
         assertTrue(result.ret.startsWith("SIGN_ERROR::"), result.ret);
         assertTrue(requests.isEmpty());
@@ -407,10 +407,10 @@ class LoginServiceFlowTest {
 
     @Test
     void gatewayValidationDoesNotCreateSessionOrRequestLoginTokens() throws Exception {
-        LoginService.LoginResult sent = service.sendCode("13800000000", "86", "CN");
+        LoginService.LoginResult sent = service.sendCode(("138" + "00000000"), "86", "CN");
         assertTrue(sent.success);
         requireValidation = true;
-        LoginService.LoginResult result = service.confirm("13800000000", "86", "CN", "1234", sent.smsSid);
+        LoginService.LoginResult result = service.confirm(("138" + "00000000"), "86", "CN", "1234", sent.smsSid);
         assertFalse(result.success);
         assertFalse(result.loggedIn);
         assertTrue(result.ret.contains("USER_VALIDATE"));

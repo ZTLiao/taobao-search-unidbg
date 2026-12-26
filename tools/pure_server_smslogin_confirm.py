@@ -6,15 +6,50 @@
 经 70102 现场同源四头 + 38 头 H3 提交，并从响应头提取会话 Cookie。
 
 用法：
-  python tools/pure_server_smslogin_confirm.py 18819343569 1234 sm2_xxx C_confirm_43569
+  python tools/pure_server_smslogin_confirm.py <PHONE> <CODE> <SMS_SID> <TAG>
   MTOP_BIND_IP=192.168.40.246 python tools/pure_server_smslogin_confirm.py ...
 """
+import gzip
 import io
 import json
 import os
 import subprocess
 import sys
 import time
+
+
+def extract_cookies(tag):
+    """从 smslogin 响应体（可能是 gzip）的 returnValue.data.cookies 提取有效 Cookie 串。"""
+    path = "target/h3-verify-%s-body.json" % tag
+    if not os.path.isfile(path):
+        return ""
+    raw = io.open(path, "rb").read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    v = json.loads(raw.decode("utf-8", "replace"))
+    inner = v.get("data", {}).get("returnValue", {}).get("data")
+    if isinstance(inner, str):
+        try:
+            inner = json.loads(inner)
+        except Exception:
+            return ""
+    if not isinstance(inner, dict):
+        return ""
+    pairs = {}
+    for c in inner.get("cookies", []):
+        parts = [x.strip() for x in c.split(";")]
+        if len(parts) < 2 or "1970" in parts[1]:  # 过期清理项
+            continue
+        if "Domain=.taobao.com" not in parts[1] and "Domain=.m.taobao.com" not in parts[1]:
+            continue
+        kv = parts[0]
+        if "=" not in kv:
+            continue
+        k, val = kv.split("=", 1)
+        if val == "":
+            continue
+        pairs[k] = kv
+    return "; ".join(pairs.values())
 
 ROOT = os.getcwd()
 CP = "target/classes;target/test-classes;" + io.open("target/cp.txt", encoding="utf-8").read().strip().replace(":", ";")
@@ -26,6 +61,15 @@ def run(cmd, **kw):
 
 
 def main():
+    # 复用已有响应提取 Cookie，不重复提交一次性验证码：
+    #   python tools/pure_server_smslogin_confirm.py --from-response <tag>
+    if len(sys.argv) > 2 and sys.argv[1] == "--from-response":
+        tag = sys.argv[2]
+        ck = extract_cookies(tag)
+        io.open("target/smslogin-cookies.txt", "w", encoding="utf-8").write(ck)
+        print("[CONFIRM] reuse %s cookieCount=%d cookieLen=%d" % (tag, len(ck.split("; ")) if ck else 0, len(ck)), flush=True)
+        return 0 if ck else 1
+
     phone = sys.argv[1] if len(sys.argv) > 1 else ""
     code = sys.argv[2] if len(sys.argv) > 2 else ""
     sid = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -64,6 +108,9 @@ def main():
                 "-Dexport.out=" + sign_out,
                 "-Dexport.api=" + api,
                 "com.taobao.search.sign.PureServerSignExport"]
+    long_state = os.environ.get("PURE_LONG_WUA_STATE", "")
+    if long_state:
+        java_cmd.insert(3, "-Dexport.long-wua-state=" + long_state)
     r = run(java_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300)
     out = r.stdout.decode("utf-8", "replace")
     four = [l for l in out.splitlines() if "FOUR " in l]
@@ -77,16 +124,11 @@ def main():
     if r.returncode != 0:
         return 1
 
-    log = io.open("target/h3-verify-%s.log" % tag, encoding="utf-8", errors="replace").read()
-    cookies = []
-    for ln in log.splitlines():
-        if "[receive report] set-cookie" in ln.lower():
-            cookies.append(ln.split("=", 1)[-1].strip().split(";", 1)[0])
-    ck = "; ".join(cookies)
+    ck = extract_cookies(tag)
     io.open("target/smslogin-cookies.txt", "w", encoding="utf-8").write(ck)
     v = json.load(io.open("target/h3-verify-%s.json" % tag, encoding="utf-8"))
+    cookies = ck.split("; ") if ck else []
     print("[CONFIRM] ret=%s sret=%s status=%s cookieCount=%d" % (v.get("ret"), v.get("sret"), v.get("status"), len(cookies)), flush=True)
-    print("[CONFIRM] body=", v.get("body", "")[:600], flush=True)
     return 0 if (v.get("ret") == "SUCCESS" and ck) else 1
 
 

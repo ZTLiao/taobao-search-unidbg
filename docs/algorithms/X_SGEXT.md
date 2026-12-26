@@ -58,7 +58,21 @@ PREMID_DELTA = 5f26d7a85813063c00e6d00c
 
 `APPENDED = '&' + x-mini-wua + '&&' + x-sgext`，`c434 = MD5(a1 || APPENDED)`。因此 `x-sgext` 必须与 `x-mini-wua` / `a1` 同源生成，不能离线单独替换。
 
-## 6. 相关文件
+## 6. 最终生产配置与校验（2026-12-26）
+
+- 生产链路通过 `-Dsg.sgext.fields.config=config/pure-server-sgext-fields.json` 加载 550B / 23 字段表，
+  与 `config/sgext-device-fields.json` 同源；`JSON.parseObject(..., Feature.OrderedField)` 保序约束不变。
+- 在 209B 长 wua 生产链路上，70102 现场输出稳定为
+  `FOUR signLen=102 sgextLen=940 sgextCount=0x14 miniLen=209 gstLen=60`
+  `fidelity={installed=true, premidPatchCnt=12, countPatchCnt=1, fieldPatchCnt=1}`。
+- 与 `x-mini-wua` 的绑定关系不变：`APPENDED = '&' + x-mini-wua + '&&' + x-sgext`，
+  `c434 = MD5(a1 || APPENDED)`；因此修长 wua 时必须同步由 70102 重产 `x-sgext` 与 `x-sign`，
+  不能只替换 `x-mini-wua`。
+- `x-sgext` 与 `x-mini-wua` 同属「设备指纹」但语义不同：`x-sgext` 为采集字段表（设备指纹 A），
+  `x-mini-wua` 为 SG native 高熵 crypto blob（设备指纹 B），详见
+  [`X_MINI_WUA.md`](X_MINI_WUA.md) §0 与 [`FOUR_HEADERS_SPEC.md`](FOUR_HEADERS_SPEC.md)。
+
+## 7. 相关文件
 
 | 路径 | 作用 |
 |---|---|

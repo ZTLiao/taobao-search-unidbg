@@ -1,0 +1,25 @@
+{
+  "_source": "pure-server device fingerprint B (no real-device capture)",
+  "_profile_fingerprint": "2q0B2HhLPLLt6gKirNzcROVDPeMp9kQe",
+  "xT": "1798207100",
+  "xMiniWua": "akAQmrqc42HIk9NnnIRJXf9dt3q8vIPoBWRRthMFYauCGPbaMwCaM0cWobOK5YKmxh9DBRGzQWIQUAa69PS1Qj7V/H2UFdYPZfOtEF8zZv3UoWzSVMj6XFPPHD0/5OFAfNawvEgcZcDvgVM2ztSAdAaFJrcTcXwwCY/EiAZ3c7Fvjj8UySCXl8rU+SgAriVm7luPZOqaIWEGLbi26hN0TEqDJcI4QHkwMhw8itwfRK4epJ5vSm5vLHEmGDpWsPbeK2/EUvEYv3iYf7ZXQfqUzAnNtcQMRm4X3tRQ=",
+  "riskWua": "FKr2_aX70whrKRMUfm6VJFvYR8qqnDdWEzFHwxr+RwPlpACeZRpw8iGZXMlbsLx3s0b4eEKcjjc1vKGr4qDsg1phhEv6zLaNTF4hAoMiSjifoxBH/vNMtggOfWQfk7C/l6H/qaYRNP9J4+AzKQEF9tLYWUYFp6DmiXbtV6GDoKqQOnm3FABzFsUXwKq6tLuQwofyEVRX556QwgsHA++OJugEYIQO0OfYuuROt0+rowsx/DhEc0QRZCsGCUhj9j/lPaUbgrKnh3RuoRweH/lriCAJhvw==",
+  "xGst": "Mz9S3RL/qQfBjH/L4ehL4tYdG4AmBFKM9EzHiqv2rTVsnt0CmntHAqfPTUA=",
+  "xUmt": "2q0B2HhLPLLt6gKirNzcROVDPeMp9kQe",
+  "eeid": "a_11_201_M1gfob393yo0q2yMC6hq3LLmRtYiLJosLwquCCAP7XGbODsyAqDhmqIq37SbuN86u5QZYCJ0Q2D03vIs0bkIX4CwQ5HounArZXmHH4AUxXcR5Q==_0_uc1-0-0-0",
+  "sdfsd0": "h5fRl/Nvg83uYxFwSert2A60X421KOJZnsQkmb/gKp795QddqTQ2w8Bb1A2gx1WlauE2SSuT+0jfuml9EAxH88DGz5fqeIbqB5oX0RP5P8v5UdYE5bM1NUx3myeb8ecVRKjyrd/YAf8R8cIc11qsINlxtbMP91evL3G5uRTyEvM=",
+  "x1": "e0052e7ea924f89640cd750308e0c76f2cef1e923c23eb7dbe825dde2894d05e1ada5b2c9bef3591faed0cbc5a0b4e6c4f09b431671a71095be8976afdb602999bae0390071efb0b55468d425ca2c63df72047778c668409e4ecebfd192be994b9cbd2f3491f099c79f2d81ea12e77127e82eb2b789843100800a88e3ab6f979",
+  "state40": "ecf295daad01d8784b3cb2edea02a2acdcdc44e5433de329f6441e3ba0444a349440451b45690000",
+  "lengths": {
+    "xMiniWua": 293,
+    "xMiniWuaRaw": 218,
+    "riskWua": 285,
+    "riskWuaRaw": 208,
+    "xGst": 60,
+    "xGstRaw": 44,
+    "xUmt": 32,
+    "xUmtRaw": 24,
+    "eeid": 133
+  },
+  "_note": "diagnostic crossmix: pure-server self-generated long wua bound to login-device identity"
+}

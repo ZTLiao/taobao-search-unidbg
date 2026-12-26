@@ -24,9 +24,10 @@ ROOT = os.getcwd()
 SIGN = sys.argv[1] if len(sys.argv) > 1 else "target/pure-server-sign-sim.json"
 PROFILE = sys.argv[2] if len(sys.argv) > 2 else "config/pure-server-device.json"
 TAG = sys.argv[3] if len(sys.argv) > 3 else "C_pureserver_sim"
-OUTDIR = "target/h3-client-pure-sim"
+OUTDIR = os.environ.get("H3_CLIENT_DIR", "target/h3-client-pure-sim")
 HOST = "guide-acs.m.taobao.com"
-EXE = os.path.join(ROOT, OUTDIR, "mtop_h3_client.exe")
+EXE_NAME = "mtop_h3_client.exe" if os.name == "nt" else "mtop_h3_client"
+EXE = os.path.join(ROOT, OUTDIR, EXE_NAME)
 
 
 def h3enc(v):
@@ -161,12 +162,14 @@ def main():
     # 注意：静态头已是 H3 线上编码形态，不能再整体 h3enc；只对动态身份/签名头编码。
     regid = p.get("regid") or ("reg0" + __import__("base64").urlsafe_b64encode(
         __import__("hashlib").sha256((s["utdid"] + "|" + s["deviceId"]).encode("utf-8")).digest()
-    ).decode("ascii").rstrip("=")[:32])
-    orange_dq = (
+    ).decode("ascii").rstrip("=")[:28])
+    # a-orange-dq 与真机抓包对齐可通过 MTOP_ORANGE_DQ 覆盖；默认保持已验签通过的配置版本
+    orange_dq = os.environ.get("MTOP_ORANGE_DQ", (
         "appKey=21646297&appVersion=10.69.0"
         "&clientAppIndexVersionDp=1120261225011203094"
         "&clientAppIndexVersionSwitch=2026121414354080132"
-    )
+    ))
+    page_name = os.environ.get("MTOP_PAGE_NAME", "com.taobao.tao.welcome.Welcome")
     heads = {
         "Accept-Encoding": "zstd, gzip",
         "x-nw-fm": "ap=1",
@@ -204,7 +207,7 @@ def main():
         "x-nettype": "WIFI",
         "x-social-attr": "3",
         "x-t": str(t_sec),
-        "x-page-name": "com.taobao.tao.welcome.Welcome",
+        "x-page-name": page_name,
         "x-region-channel": "CN",
     }
     # 只复用本脚本所在纯服务端工作目录自产的 QUIC 握手状态（session_ticket /
@@ -223,7 +226,7 @@ def main():
     conf_path = os.path.join(OUTDIR, "mtop-request.conf")
     io.open(conf_path, "w", encoding="utf-8").write("\n".join(conf) + "\n")
     if not os.path.exists(EXE):
-        shutil.copy(os.path.join(ROOT, "target/h3-client/mtop_h3_client.exe"), EXE)
+        shutil.copy(os.path.join(ROOT, "target/h3-client", EXE_NAME), EXE)
     print("[PURE] headers=%d body=%d t=%s utdid=%s devid=%s" % (
         len(heads), len(body), t_sec, s["utdid"], s["deviceId"][:10]), flush=True)
 

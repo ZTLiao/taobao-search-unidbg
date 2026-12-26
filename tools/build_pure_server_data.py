@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+import uuid
 
 SIM = "config/simulated-device.json"
 TEMPLATE = "config/smssend-template.json"
@@ -25,33 +26,87 @@ OUT_JSON = "target/pure-server-sign-sim.json"
 def main():
     t_sec = int(sys.argv[1]) if len(sys.argv) > 1 else int(time.time())
     t_ms = t_sec * 1000
-    phone = sys.argv[2] if len(sys.argv) > 2 else "18819343560"
+    phone = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("LOGIN_PHONE", "")
 
     sim = json.load(io.open(SIM, encoding="utf-8"))
     # 与 libsgmainso-6.8.260901 对应的客户端版本保持对齐
     sim["appVersion"] = "10.69.0"
     sim["ttid"] = "231200@taobao_android_10.69.0"
-    sim["appUa"] = ("MTOPSDK/3.1.1.7 (Android;8.1.0;google;Pixel 2) DeviceType(Phone)")
+    # 纯服务端模拟硬件画像：Pixel 4 XL / Android 12，与 TaobaoJni / build.prop 同源
+    sim["deviceModel"] = "Pixel 4 XL"
+    sim["deviceBrand"] = "google"
+    sim["loginDeviceBrand"] = "google"
+    sim["osVersion"] = "12"
+    sim["screenSize"] = "1440x3040"
+    sim["appUa"] = ("MTOPSDK/3.1.1.7 (Android;12;google;Pixel 4 XL) DeviceType(Phone)")
     # 每次测试生成全新未使用过的纯服务端模拟设备身份（非真机采样），硬件画像保持 Pixel 2
     if len(sys.argv) > 3 and sys.argv[3] == "fresh":
-        import base64, secrets, uuid
+        import base64, secrets
         # 格式严格对齐 tools/generate_simulated_device.py：utdid 24B64 / deviceId 44B64url /
         # umt 32B64 / apdId 64B64，避免风控按格式判定为伪造身份
         sim["utdid"] = base64.b64encode(secrets.token_bytes(18)).decode("ascii")
         sim["deviceId"] = base64.urlsafe_b64encode(secrets.token_bytes(33)).decode("ascii").rstrip("=")
         sim["umt"] = base64.b64encode(secrets.token_bytes(24)).decode("ascii")
         sim["umidToken"] = sim["umt"]
-        sim["apdId"] = base64.b64encode(secrets.token_bytes(48)).decode("ascii")
+        sim["apdId"] = base64.b64encode(secrets.token_bytes(42)).decode("ascii")
         sim["sdkSessionTraceID"] = str(uuid.uuid4())
     # 纯服务端模拟设备自己的 regid（由模拟设备身份确定性派生，非真机采样）
     import hashlib
     import base64, secrets
     sim["regid"] = "reg0" + base64.urlsafe_b64encode(
         hashlib.sha256((sim["utdid"] + "|" + sim["deviceId"]).encode("utf-8")).digest()
-    ).decode("ascii").rstrip("=")[:32]
-    # riskControlInfo.wua 必须留空：把 101B x-mini-wua 填入该字段会触发业务侧 14100
-    sim["wua"] = ""
-    io.open(OUT_PROFILE, "w", encoding="utf-8").write(json.dumps(sim, ensure_ascii=False, indent=2))
+    ).decode("ascii").rstrip("=")[:28]
+    # 长 wua 设备态：同源注入 293B x-mini-wua 对应的 285B riskControlInfo.wua / x-umt / x-gst。
+    # 短 wua 模式下 riskControlInfo.wua 必须留空：把 101B x-mini-wua 填入该字段会触发业务侧 14100。
+    long_state_path = os.environ.get("PURE_LONG_WUA_STATE", "")
+    long_state = None
+    if os.environ.get("PURE_SELF_LONG_WUA", "1") == "1" and not long_state_path:
+        # 纯服务端自产设备指纹 B：从本次生成的模拟画像确定性派生长 wua 同源态，
+        # 不读取真机抓包 / rootfs / eeid；输出 config/pure-long-wua-state.json。
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import pure_long_wua_state as plw
+        long_state = plw.generate(sim, t_sec)
+        e_mini, e_risk = plw.selfcheck(long_state)
+        long_state_path = "config/pure-long-wua-state.json"
+        io.open(long_state_path, "w", encoding="utf-8").write(
+            json.dumps(long_state, ensure_ascii=False, indent=2) + "\n")
+        print("[SIM] pure-server long wua state: mini=%d risk=%d gst=%d umt=%d eeid=%d entropy=%.2f/%.2f" % (
+            len(long_state["xMiniWua"]), len(long_state["riskWua"]),
+            len(long_state["xGst"]), len(long_state["xUmt"]),
+            len(long_state["eeid"]), e_mini, e_risk))
+    if long_state_path and os.path.isfile(long_state_path):
+        if long_state is None:
+            long_state = json.load(io.open(long_state_path, encoding="utf-8"))
+        sim["wua"] = long_state["riskWua"]
+        sim["umt"] = long_state["xUmt"]
+        sim["umidToken"] = long_state["xUmt"]
+        sim["xgst"] = long_state["xGst"]
+        print("[SIM] long-wua state: riskWua=%d umt=%d gst=%d" % (
+            len(sim["wua"]), len(sim["umt"]), len(long_state["xGst"])))
+    else:
+        sim["wua"] = ""
+    profile_json = json.dumps(sim, ensure_ascii=False, indent=2)
+    io.open(OUT_PROFILE, "w", encoding="utf-8").write(profile_json)
+    io.open(SIM, "w", encoding="utf-8").write(profile_json)
+    # Spring 标量配置必须与纯服务端画像同源，否则运行期会出现第二套 utdid/umt，
+    # 与长 wua 设备态拼接后触发 419 FAIL_SYS_USER_VALIDATE。
+    props = [
+        "# 由 tools/build_pure_server_data.py 与 %s 同步生成，勿手改。" % OUT_PROFILE,
+        "device.profile=%s" % SIM,
+        "mtop.utdid=%s" % sim["utdid"],
+        "mtop.device-id=%s" % sim["deviceId"],
+        "mtop.umt=%s" % sim["umt"],
+        "mtop.app-conf-v=0",
+        "mtop.ttid=%s" % sim["ttid"],
+        "mtop.app-version=%s" % sim["appVersion"],
+        "login.device-model=%s" % sim["deviceModel"],
+        "login.device-brand=%s" % sim["deviceBrand"],
+        "login.login-device-brand=%s" % sim["loginDeviceBrand"],
+        "login.screen-size=%s" % sim["screenSize"],
+        "login.sdk-version=%s" % sim["sdkVersion"],
+        "",
+    ]
+    io.open("config/simulated-device.properties", "w", encoding="utf-8").write("\n".join(props))
 
     tmpl = json.load(io.open(TEMPLATE, encoding="utf-8"))
     # 顶层 3 个字段（ext/loginInfo/riskControlInfo）在 MTOP 契约中是 JSON 字符串，
@@ -92,7 +147,7 @@ def main():
         if p.endswith("ttid") or p.endswith("appStore"):
             return sim["ttid"]
         if p.endswith("deviceName") or p.endswith("deviceModel"):
-            return "Pixel 2" if p.endswith("deviceModel") else "google(Pixel 2)" if "loginInfo" in p else "Pixel 2"
+            return sim["deviceModel"] if p.endswith("deviceModel") else "google(%s)" % sim["deviceModel"] if "loginInfo" in p else sim["deviceModel"]
         if p.endswith("deviceBrand"):
             return sim["deviceBrand"]
         if p.endswith("osVersion"):
@@ -101,8 +156,12 @@ def main():
             return sim["screenSize"]
         if p.endswith("wua"):
             return sim.get("wua", "")
-        if p.endswith("sdkSessionTraceID") or p.endswith("sdkTraceId"):
+        if p.endswith("sdkSessionTraceID"):
+            return str(uuid.uuid4())
+        if p.endswith("sdkTraceId"):
             return ("smsLogin_%s_%s_PageSMSLogin0inputcode" % (sim["utdid"], t_sec))
+        if p.endswith("aFrom"):
+            return "native"
         if p.endswith("loginId"):
             return phone
         if p.endswith("smsSid"):

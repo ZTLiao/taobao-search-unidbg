@@ -132,8 +132,8 @@ public class ImageBusinessClient {
             classification = "VALIDATION_REQUIRED";
             hint = "网关要求用户验证；本次未返回图片搜索结果。请在 App 内按提示处理后重试。";
         } else if (error.contains("SESSION_EXPIRED") || error.contains("SESSION_INVALID")) {
-            classification = "SESSION_REQUIRED";
-            hint = "网关报告会话失效，请在 App 内完成登录后重试。";
+            classification = "SESSION_EXPIRED";
+            hint = "网关报告登录授权过期，已清空持久化缓存并触发自动重新登录；如需验证码请调用 /api/login/relogin 后提交 /api/login/confirm。";
         } else if (error.contains("ILEGEL_SIGN")) {
             classification = "SIGN_REJECTED";
         } else if (error.contains("TRAFFIC_LIMIT")) {

@@ -16,7 +16,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 /** 用真实 Spring 装配验证冷启动诊断，不加载 native 引擎或访问外部网关。 */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE,
-        properties = {"unidbg.enabled=false", "device.profile=", "spring.main.banner-mode=off"})
+        properties = {"unidbg.enabled=false", "device.profile=", "login.cookie-file=", "login.auth-file=",
+                "spring.main.banner-mode=off"})
 class LoginStartupTest {
     @Autowired private LoginController controller;
     @Autowired private SearchController search;

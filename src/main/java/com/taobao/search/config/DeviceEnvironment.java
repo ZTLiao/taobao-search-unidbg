@@ -21,52 +21,52 @@ import java.util.Map;
  */
 public final class DeviceEnvironment {
 
-    private static final String DEVICE_NAME = "walleye";
-    private static final String BUILD_ID = "OPM1.171019.011";
-    private static final String INCREMENTAL = "4448085";
-    private static final String SECURITY_PATCH = "2017-12-05";
+    private static final String DEVICE_NAME = "coral";
+    private static final String BUILD_ID = "SP1A.210812.016";
+    private static final String INCREMENTAL = "7744874";
+    private static final String SECURITY_PATCH = "2021-10-05";
 
-    /** Google Pixel 2（walleye）/ Android 8.1.0 / OPM1.171019.011，与 fork 的 AndroidEnvironment 同源。 */
+    /** 纯模拟 Google Pixel 4 XL（coral）/ Android 12 / SP1A.210812.016，与 fork 的 AndroidEnvironment 同源。 */
     private static final String[][] TEMPLATE = {
             {"ro.product.manufacturer", "Google"},
             {"ro.product.brand", "google"},
-            {"ro.product.model", "Pixel 2"},
-            {"ro.product.device", "walleye"},
-            {"ro.product.name", "walleye"},
-            {"ro.product.board", "walleye"},
+            {"ro.product.model", "Pixel 4 XL"},
+            {"ro.product.device", "coral"},
+            {"ro.product.name", "coral"},
+            {"ro.product.board", "coral"},
             {"ro.product.cpu.abi", "arm64-v8a"},
             {"ro.product.cpu.abilist", "arm64-v8a,armeabi-v7a,armeabi"},
             {"ro.product.cpu.abilist32", "armeabi-v7a,armeabi"},
             {"ro.product.cpu.abilist64", "arm64-v8a"},
             {"ro.product.locale", "en-US"},
-            {"ro.product.first_api_level", "26"},
-            {"ro.build.version.release", "8.1.0"},
-            {"ro.build.version.sdk", "27"},
+            {"ro.product.first_api_level", "29"},
+            {"ro.build.version.release", "12"},
+            {"ro.build.version.sdk", "31"},
             {"ro.build.version.preview_sdk", "0"},
             {"ro.build.version.codename", "REL"},
             {"ro.build.version.all_codenames", "REL"},
-            {"ro.build.version.incremental", "4448085"},
-            {"ro.build.version.security_patch", "2017-12-05"},
+            {"ro.build.version.incremental", "7744874"},
+            {"ro.build.version.security_patch", "2021-10-05"},
             {"ro.build.version.base_os", ""},
-            {"ro.build.id", "OPM1.171019.011"},
-            {"ro.build.display.id", "OPM1.171019.011"},
+            {"ro.build.id", "SP1A.210812.016"},
+            {"ro.build.display.id", "SP1A.210812.016"},
             {"ro.build.type", "user"},
             {"ro.build.tags", "release-keys"},
             {"ro.build.user", "android-build"},
-            {"ro.build.host", "wpdu8.hot.corp.google.com"},
-            {"ro.build.date", "Mon Nov 13 02:53:45 UTC 2017"},
-            {"ro.build.date.utc", "1510541625"},
-            {"ro.build.flavor", "walleye-user"},
-            {"ro.build.product", "walleye"},
-            {"ro.build.description", "walleye-user 8.1.0 OPM1.171019.011 4448085 release-keys"},
-            {"ro.build.fingerprint", "google/walleye/walleye:8.1.0/OPM1.171019.011/4448085:user/release-keys"},
-            {"ro.build.characteristics", "nosdcard"},
-            {"ro.build.expect.bootloader", "mw8998-002.0066.00"},
-            {"ro.build.expect.baseband", "g8998-00164-1710262031"},
-            {"ro.hardware", "walleye"},
+            {"ro.build.host", "abfarm2004"},
+            {"ro.build.date", "Mon Sep 13 18:16:12 UTC 2021"},
+            {"ro.build.date.utc", "1631561772"},
+            {"ro.build.flavor", "coral-user"},
+            {"ro.build.product", "coral"},
+            {"ro.build.description", "coral-user 12 SP1A.210812.016 7744874 release-keys"},
+            {"ro.build.fingerprint", "google/coral/coral:12/SP1A.210812.016/7744874:user/release-keys"},
+            {"ro.build.characteristics", "device"},
+            {"ro.build.expect.bootloader", "c2b7-1.0-5584120"},
+            {"ro.build.expect.baseband", "g8450-00115-210519-M8998-002"},
+            {"ro.hardware", "coral"},
             {"ro.hardware.chipname", "qcom"},
-            {"ro.serialno", "1A071FDEE000AB"},
-            {"ro.boot.serialno", "1A071FDEE000AB"},
+            {"ro.serialno", "8B4X1P4XLC000A17"},
+            {"ro.boot.serialno", "8B4X1P4XLC000A17"},
             {"ro.debuggable", "0"},
             {"ro.secure", "1"},
             {"ro.zygote", "zygote64_32"},
@@ -90,9 +90,9 @@ public final class DeviceEnvironment {
             {"persist.sys.language", "en"},
             {"persist.sys.country", "US"},
             {"ro.telephony.default_network", "10"},
-            {"gsm.version.baseband", "g8998-00164-1710262031"},
+            {"gsm.version.baseband", "g8450-00115-210519-M8998-002"},
             {"gsm.sim.operator.alpha", "China Mobile"},
-            {"net.hostname", "Pixel2"},
+            {"net.hostname", "Pixel4XL"},
             // 真机 build.prop 不含 ro.*.qemu；显式写 0 反而暴露模拟器检测痕迹，故不落盘。
             {"wifi.interface", "wlan0"}
     };
@@ -125,7 +125,7 @@ public final class DeviceEnvironment {
         set("ro.product.brand", p.deviceBrand);
         set("ro.product.manufacturer", p.deviceBrand);
         set("ro.product.model", p.deviceModel);
-        // device/name/board 是系统内部代号（walleye），不是营销型号（Pixel 2）。
+        // device/name/board 是系统内部代号（coral），不是营销型号（Pixel 4 XL）。
         set("ro.product.device", DEVICE_NAME);
         set("ro.product.name", DEVICE_NAME);
         set("ro.product.board", DEVICE_NAME);

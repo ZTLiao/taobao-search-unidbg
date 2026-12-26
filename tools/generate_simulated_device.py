@@ -21,11 +21,11 @@ OUT_DIR = os.path.join(ROOT, "config")
 PROPS = os.path.join(OUT_DIR, "simulated-device.properties")
 PROFILE = os.path.join(OUT_DIR, "simulated-device.json")
 
-# 设备：Google Pixel 2（walleye，Android 8.1.0 / OPM1.171019.011），与 fork 的 Build 字段同源。
-MODEL = "Pixel 2"
+# 设备：纯模拟 Google Pixel 4 XL（coral，Android 12 / SP1A.210812.016），与 fork 的 Build 字段同源。
+MODEL = "Pixel 4 XL"
 BRAND = "google"
-OS_VERSION = "8.1.0"
-SCREEN = "1080x1920"
+OS_VERSION = "12"
+SCREEN = "1440x3040"
 APP_VERSION = "10.69.10"
 TTID = "231200@taobao_android_10.69.10"
 SDK_VERSION = "android_7.10.2"

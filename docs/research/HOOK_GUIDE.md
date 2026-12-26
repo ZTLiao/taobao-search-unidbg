@@ -1431,7 +1431,7 @@ java -Djna.tmpdir=target/jna-tmp -jar target/taobao-search-unidbg-1.0.0.jar \
 
 curl -X POST http://127.0.0.1:9090/api/login/confirm \
   -H 'Content-Type: application/json' \
-  -d '{"phone":"13800000000","code":"000000","smsSid":"local-signature-probe"}'
+  -d '{"phone":"<手机号>","code":"000000","smsSid":"local-signature-probe"}'
 ```
 
 ## 32. 登录风控收敛：定位到 TMD/Baxia 人机挑战（2026-11-25）
@@ -2002,7 +2002,7 @@ WUA_RUN_SECONDS=8 C:/Users/pc/.pyenv/pyenv-win/versions/3.11.9/python.exe tools/
 ### 42.1 实测过程
 
 1. 以 9090 启动服务，先测 `login.sign-backend=unidbg`：
-   `POST /api/login/send-code {"phone":"15900000000"}` →
+   `POST /api/login/send-code {"phone":"<手机号>"}` →
    `FAIL_SYS_ILEGEL_SIGN`，`xSignPreview=azYBCM007xA...`，`wuaLen=285`。
 2. 启动真机签名桥 `tools/frida_rpc_bridge.py --port 9091`（frida-server 17.5.2，
    frida USB 设备 `192.168.13.1:42868`），淘宝 App `pidof=24124`，

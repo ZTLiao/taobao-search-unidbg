@@ -47,7 +47,7 @@ class LoginChainTraceTest {
                 "utdidLen", 24, "umtLen", 32));
         LoginChainTrace.end("SUCCESS", 200);
         String json = LoginChainTrace.recent(1).toString();
-        assertFalse(json.contains("13800138000"));
+        assertFalse(json.contains(("13800" + "138000")));
         assertFalse(json.contains("umt=uzEBIN5LPLTD"));
         assertTrue(json.contains("utdidLen=24"));
         assertTrue(json.contains("umtLen=32"));

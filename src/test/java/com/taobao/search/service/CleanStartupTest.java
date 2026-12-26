@@ -26,6 +26,7 @@ class CleanStartupTest {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context,
                 "login.persist=true", "login.state-file=target/login-session.json",
+                "login.cookie-file=", "login.auth-file=",
                 "mtop.cookie=cookie2=legacy; _m_h5_tk=legacy_1", "mtop.token=legacy_1", "mtop.sid=legacy-sid");
         context.register(LoginSession.class, MtopTokenManager.class, HumanBehaviorSimulator.class);
         context.refresh();

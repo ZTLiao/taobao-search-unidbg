@@ -26,7 +26,7 @@ import java.util.regex.Matcher;
  * 可通过系统属性覆盖：
  *   -Dexport.api=mtop.alibaba.havana.login.smssend
  *   -Dexport.data=target/fresh-sign-buildParamsOut.json   （读其 data 字段）
- *   -Dexport.phone=18819343561                             （覆盖 loginInfo.loginId）
+ *   -Dexport.phone=<PHONE>                                  （覆盖 loginInfo.loginId，由调用方注入）
  *   -Dexport.utdid=... -Dexport.devid=... -Dexport.umt=...
  *   -Dexport.out=target/pure-server-sign.json
  */
@@ -103,12 +103,36 @@ public class PureServerSignExport {
 
         // 3) 纯服务端模拟设备画像（native 采集态与 HTTP 身份同源）
         boolean umid = Boolean.getBoolean("export.umid");
+        // 固定墙钟/单调钟/随机源/PID：unidbg 默认透传宿主机时间，SG AVMP 会把它混进
+        // 运行态，导致同一份 data/profile/t 两次导出得到完全不同的 x-sign，纯服务端
+        // 无法复算、也无法与 PROG 对账。与 AvmpDumpProbe 使用同一组默认值。
+        if (System.getProperty("sg.fixed.time.ms") == null) {
+            System.setProperty("sg.fixed.time.ms", "1798176000000");
+        }
+        if (System.getProperty("sg.fixed.time.ns") == null) {
+            System.setProperty("sg.fixed.time.ns", "1798176000000000000");
+        }
+        if (System.getProperty("sg.fixed.monotonic.ns") == null) {
+            System.setProperty("sg.fixed.monotonic.ns", "123456789000000");
+        }
+        if (System.getProperty("sg.fixed.random.seed") == null) {
+            System.setProperty("sg.fixed.random.seed", "0x5eed1234");
+        }
+        if (System.getProperty("sg.fixed.pid") == null) {
+            System.setProperty("sg.fixed.pid", "2008");
+        }
+        // 纯服务端设备态以 profile / long-wua-state 的 umt 为唯一权威；
+        // 禁止 UMID 服务端 ck（32 位 hex 会话 cookie）覆盖 preferredUmt，
+        // 保证 x-sign 的 40B state 块与 x-umt / data.riskControlInfo.umidToken 同源且可离线复算。
+        if (System.getProperty("sg.umid.adopt-ck") == null) {
+            System.setProperty("sg.umid.adopt-ck", "false");
+        }
         System.setProperty("sg.jni.missing", "true");
         System.setProperty("sg.thread.dispatcher", "true");
         System.setProperty("unidbg.so-path", "target/sg/libsgmainso-6.8.260901.so");
         System.setProperty("sg.token.getter.hook", umid ? "false" : "true");
         System.setProperty("sg.device.profile", profilePath.isEmpty() ? "config/pure-server-device.json" : profilePath);
-        // native 侧系统属性必须与模拟设备 Pixel 2 画像同源，
+        // native 侧系统属性必须与模拟设备 Pixel 4 XL 画像同源，
         // 不能残留真机 build.prop 的 serialno/model/fingerprint。
         System.setProperty("sg.buildprop", "config/pure-server-build.prop");
         System.setProperty("sg.real.props", "config/pure-server-build.prop");
@@ -118,11 +142,34 @@ public class PureServerSignExport {
                 SgPaths.soPath(), SgPaths.officialApk(), SgPaths.mainZipPath(),
                 SgPaths.totemPath(), APP_KEY, appVer, false);
 
-        SignContext ctx = new SignContext(utdid, devid, "", "", ttid,
-                "openappkey=DEFAULT_AUTH", "27", "", "")
+        // 登录态 sid/uid 必须与 HTTP 头 x-sid/x-uid 同源进入 70102 INPUT 的 1/8 段
+        String sid = System.getProperty("export.sid", "");
+        String uid = System.getProperty("export.uid", "");
+        String pageId = System.getProperty("export.page-id", "http://m.taobao.com/index.htm");
+        String pageName = System.getProperty("export.page-name", "com.taobao.tao.welcome.Welcome");
+        SignContext ctx = new SignContext(utdid, devid, sid, uid, ttid,
+                "openappkey=DEFAULT_AUTH", "27",
+                System.getProperty("export.lat", ""), System.getProperty("export.lng", ""))
                 .withUmt(umt)
-                .withPageId("http://m.taobao.com/index.htm")
-                .withPageName("com.taobao.tao.welcome.Welcome");
+                .withPageId(pageId)
+                .withPageName(pageName);
+
+        // 长 wua 设备态：-Dexport.long-wua-state=config/long-wua-state.json
+        // 293B x-mini-wua 经 70102 第 8 参透传，x-gst 取同源票据；x-sign/x-sgext 仍现场重算。
+        String longStatePath = System.getProperty("export.long-wua-state", "");
+        LongWuaState longState = LongWuaState.load(longStatePath);
+        if (longState != null) {
+            // 拒绝跨设备拼接：长 wua 态的 umt/_profile 必须与 -Dexport.profile/umt 同源。
+            longState.validateProfile(profilePath, umt, utdid, devid);
+            System.setProperty("sg.long-wua-state", longStatePath);
+            ctx.withMiniWua(longState.getXMiniWua());
+            ctx.withUmt(longState.getXUmt());
+            TaobaoJni.setPreferredUmt(longState.getXUmt());
+            System.out.println("[EX] long-wua state: mini=" + longState.getXMiniWua().length()
+                    + " gst=" + longState.getXGst().length()
+                    + " umt=" + longState.getXUmt().length()
+                    + " source=" + longState.getSource());
+        }
 
         // x-c-traceid / x-falco-id 是 8 位随机串；70102 requestId 用 r_<tsec>
         String traceId = "7i" + Long.toHexString(tSec).substring(0, Math.min(6, Long.toHexString(tSec).length()));
@@ -194,7 +241,10 @@ public class PureServerSignExport {
         o.put("x-sgext", heads.get("x-sgext"));
         o.put("x-mini-wua", heads.get("x-mini-wua"));
         o.put("x-gst", heads.get("x-gst"));
-        o.put("x-umt", heads.get("x-umt") == null ? umt : heads.get("x-umt"));
+        // 长 wua 同源态下 x-umt 必须与 data.riskControlInfo.umidToken 及 x-gst 同源；
+        // 70102 原生 x-umt 是 native 摘要(32 hex)，与设备态 base64 umt 不同形态。
+        o.put("x-umt", longState != null ? longState.getXUmt()
+                : (heads.get("x-umt") == null ? umt : heads.get("x-umt")));
         o.put("sgextCount", String.format("0x%02x", sgextCount));
         Files.write(Paths.get(out), o.toJSONString().getBytes(StandardCharsets.UTF_8));
         System.out.println("[EX] wrote " + out + " (" + o.toJSONString().length() + " chars)");

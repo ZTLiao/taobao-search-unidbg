@@ -25,10 +25,57 @@ public class LoginController {
     @Autowired
     private LoginSession session;
 
-    /** 查询登录态 */
+    /** 查询登录态与持久化缓存信息（不回显 Cookie / token 原文） */
     @GetMapping("/status")
     public Map<String, Object> status() {
         return ok(session.status());
+    }
+
+    /** 仅查询持久化授权缓存状态，供重启后确认恢复结果。 */
+    @GetMapping("/cache")
+    public Map<String, Object> cacheStatus() {
+        return ok(session.status());
+    }
+
+    /**
+     * 模拟授权过期 / 手动清空缓存；后续图搜会触发重新登录。
+     * body.mode=expire 时只让 Cookie 授权过期、保留 autoLoginToken，供 /api/login/relogin 走 autoLogin 静默刷新。
+     */
+    @PostMapping("/cache/clear")
+    public Map<String, Object> clearCache(@RequestBody(required = false) Map<String, Object> body) {
+        String reason = body == null ? null : str(body, "reason");
+        String mode = body == null ? null : str(body, "mode");
+        boolean had = "expire".equalsIgnoreCase(mode)
+                ? session.expireAuthKeepingAutoLogin(reason == null ? "Cookie 授权已过期" : reason)
+                : session.invalidateAuth(reason == null ? "手动清空登录授权缓存" : reason);
+        Map<String, Object> d = new LinkedHashMap<String, Object>();
+        d.put("cleared", had);
+        d.put("mode", "expire".equalsIgnoreCase(mode) ? "expire" : "clear");
+        d.put("session", session.status());
+        return ok(d);
+    }
+
+    /** 授权过期后重登：优先 autoLoginToken 静默恢复，否则发短信验证码等待 /api/login/confirm。 */
+    @PostMapping("/relogin")
+    public synchronized Map<String, Object> relogin(@RequestBody(required = false) Map<String, Object> body) {
+        String phone = body == null ? null : str(body, "phone");
+        String reason = body == null ? null : str(body, "reason");
+        LoginService.LoginResult r = loginService.reloginIfExpired(
+                reason == null ? "手动触发重新登录" : reason, phone);
+        Map<String, Object> d = new LinkedHashMap<String, Object>();
+        d.put("api", r.api);
+        d.put("success", r.success);
+        d.put("loggedIn", r.loggedIn);
+        d.put("refreshed", r.refreshed);
+        d.put("smsSent", r.smsSent);
+        d.put("smsSid", r.smsSid == null ? "" : r.smsSid);
+        d.put("ret", r.ret == null ? "" : r.ret);
+        d.put("businessCode", r.businessCode == null ? "" : r.businessCode);
+        d.put("businessMessage", r.businessMessage == null ? "" : r.businessMessage);
+        d.put("hint", r.smsSent ? "已发送新短信验证码，请调用 /api/login/confirm 提交 code 完成重新登录。"
+                : r.loggedIn ? "autoLogin 静默恢复成功，登录授权缓存已刷新。" : hint(r));
+        d.put("session", session.status());
+        return ok(d);
     }
 
     @GetMapping("/diagnostics")
@@ -115,6 +162,33 @@ public class LoginController {
         LoginPhone phone;
         try { phone = LoginPhone.parse(str(body, "phone"), str(body, "phoneCode"), str(body, "countryCode")); }
         catch (IllegalArgumentException e) { return err(e.getMessage()); }
+        // 网页登录统一走已验签通过的纯服务端 H3 通道：HTTP/1.1 + unidbg 的
+        // prelogininfo/smslogin 会被网关判 SIGNATURE_REJECTED（见截图 PRELOGIN_REJECTED）。
+        if (loginService.h3LoginEnabled()) {
+            LoginService.LoginResult r = loginService.sendCodeViaH3(
+                    phone.number, phone.phoneCode, phone.countryCode);
+            LoginService.LoginResult pre = new LoginService.LoginResult();
+            pre.success = r.success;
+            pre.api = r.api;
+            pre.ret = r.ret;
+            pre.signBackend = r.signBackend;
+            pre.transport = r.transport;
+            Map<String, Object> d = new LinkedHashMap<String, Object>();
+            d.put("success", r.success);
+            d.put("ret", r.ret);
+            d.put("http", r.http);
+            d.put("signBackend", r.signBackend);
+            d.put("wuaLen", r.wuaLen);
+            if (r.success) d.put("smsSid", r.smsSid);
+            d.put("businessCode", r.businessCode);
+            d.put("businessMessage", r.businessMessage);
+            d.put("prelogin", LoginDiagnostics.result(pre));
+            d.put("diagnostics", LoginDiagnostics.result(r));
+            d.put("hint", r.success
+                    ? "纯服务端 H3 通道发码成功（209B 原生 AVMP 长 wua + 持久化设备态），请提交短信验证码完成登录。"
+                    : "H3 发码未通过：" + r.businessMessage);
+            return ok(d);
+        }
         // The SMS side effect is gated server-side, not merely by browser JavaScript.
         // Do not continue when prelogin rejects/needs validation.
         LoginService.LoginResult pre = loginService.prelogin(phone.number, phone.phoneCode, phone.countryCode);

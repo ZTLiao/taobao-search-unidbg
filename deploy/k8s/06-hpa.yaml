@@ -8,8 +8,10 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: taobao-search-unidbg
+  # 持久化登录授权使用 ReadWriteOnce PVC，只能单副本挂载；
+  # 如需多副本请先换成 ReadWriteMany 存储并独立分配每副本授权缓存。
   minReplicas: 1
-  maxReplicas: 5
+  maxReplicas: 1
   metrics:
     - type: Resource
       resource:

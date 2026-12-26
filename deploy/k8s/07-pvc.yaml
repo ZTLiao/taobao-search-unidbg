@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: taobao-search-auth-state
+  namespace: taobao-search
+  labels:
+    app.kubernetes.io/name: taobao-search-unidbg
+spec:
+  # 单副本有状态登录缓存：cookies.txt + auth.json 跨 Pod 重启保留。
+  # 若无动态 StorageClass，可改为 statically provisioned PV 或 hostPath（单节点测试）。
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

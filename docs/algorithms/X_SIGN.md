@@ -68,13 +68,36 @@ ret = doCommand(70102, new ArrayObject(
 ## 5. 验收记录
 
 ```text
-t=1798157356  phone=18819343562  utdid=FCFq4UdAEBL51omOuoTEOzUo
+t=1798157356  phone=<手机号>  utdid=FCFq4UdAEBL51omOuoTEOzUo
 x-sign=102  x-sgext=940(count=0x14)  x-mini-wua=101  x-gst=60
 :status=200  x-retcode=SUCCESS  x-aserver-sret=SUCCESS
 smsSid=sm2_ym48je8rgojlqdl9svqbi3x1uddcc2xi
 ```
 
-## 6. 相关文件
+## 6. 最终生产链路补完（2026-12-26）
+
+此前 §5 的 101B 短 wua 验收记录属早期基线；当前生产链路已升级为纯服务端 209B 长 wua + H3 通道，并补齐三处关键约束：
+
+1. **`preferredUmt` 注入（修复 `GARBAGE_X_SIGN`）**：`SecurityGuardEngine.sign()` 在每次 70102 前必须调用
+   `TaobaoJni.setPreferredUmt(ctx.getUmt())`。缺失时 `preferredUmtLen=0`，`x-sign` 退化为
+   `49 5e 49 5e...` 周期填充（长度 102 但内容无效）并触发网关 `GARBAGE_X_SIGN`。修复后
+   `x-sign.head=azYBCM007xAAyl1C2uLFwyZi`、`preferredUmtLen=32`。
+2. **70102 第 5 参 `extendParas` 与页面上下文同源**：`SignContext.buildExtendParas()` 由
+   `pageId/pageName` 组成，必须与业务上下文一致。登录页 `http://m.taobao.com/index.htm` +
+   `com.taobao.tao.welcome.Welcome`；拍立淘搜索页 `taobao://s.taobao.com/search` +
+   `com.taobao.search.uniform.SearchActivity`。单变量 A/B（`tools/h3_ab_probe.py`）证明仅改这两项即可让
+   `mtop.relationrecommend.PailitaoRecommend.recommend` 从 `419 FAIL_SYS_USER_VALIDATE + jcappuzzle`
+   变为 `200 SUCCESS punish=False`。
+3. **四头同源产出于 209B 长 wua 链路**：`installKey20EeidKeyswap()` 在 `0x118ef0` 原位把
+   `SG_SDFSDS_KEY=37871b9b...` 切换为硬件派生 `key20`，AVMP 解密 128B `cipher128` 得 112B M1g，
+   正文由 64B 扩展到 144B（209 字符）；`x-sign` 按 `c434 = MD5(a1 || '&' + x-mini-wua + '&&' + x-sgext)`
+   现场重算，`x-gst` 60B 同源产出。
+
+最终验收：`signLen=102 sgextLen=940(count=0x14) miniLen=209 gstLen=60 preferredUmtLen=32`，
+`status=200 x-retcode=SUCCESS x-aserver-sret=SUCCESS`；`/api/image_search/path` 返回 `items=59` 真实商品。
+统一规格见 [`FOUR_HEADERS_SPEC.md`](FOUR_HEADERS_SPEC.md)。
+
+## 7. 相关文件
 
 | 路径 | 作用 |
 |---|---|

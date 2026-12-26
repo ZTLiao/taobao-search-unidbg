@@ -2,7 +2,7 @@
 
 > 状态：**复盘文档（已脱敏）**。记录 `x-sign` / `x-sgext` / `x-mini-wua` / `x-umt` 四个 MTOP App 私有头从“完全黑盒”到“现场同源产出并通过真实网关验收”的完整摸索过程：做对了什么、走弯了哪些路、哪些假设被实验证伪、最终的正确方法是什么。
 > 唯一验收判据：`x-retcode=SUCCESS` + `x-aserver-sret=SUCCESS` + `smsSid` + 有效会话。`EXPIRED` / `419` / `14100` / `FAIL_SYS_ILEGEL_SIGN` 均不算通过。
-> 算法结论以 [`X_SIGN.md`](X_SIGN.md)、[`X_SGEXT.md`](X_SGEXT.md)、[`X_MINI_WUA.md`](X_MINI_WUA.md)、[`X_UMT.md`](X_UMT.md) 为准；本文只讲**过程、证据与方法**。原始逐条记录见 `docs/research/XSGEXT_ANALYSIS.md`（续一~续九十八）、`XSIGN_PURE_SOURCE_TRIAGE.md`、`LOGIN_419_PLAN.md`、`HOOK_GUIDE.md`。
+> 算法结论以 [`FOUR_HEADERS_SPEC.md`](FOUR_HEADERS_SPEC.md)（最终统一规格）与 [`X_SIGN.md`](X_SIGN.md)、[`X_SGEXT.md`](X_SGEXT.md)、[`X_MINI_WUA.md`](X_MINI_WUA.md)、[`X_UMT.md`](X_UMT.md) 为准；本文只讲**过程、证据与方法**，其中 101B 短 wua 属阶段性结论，最终生产形态为 209B 原生长 wua（见 `X_MINI_WUA.md` §0、§5.16–§5.27）。原始逐条记录见 `docs/research/XSGEXT_ANALYSIS.md`（续一~续九十八）、`XSIGN_PURE_SOURCE_TRIAGE.md`、`LOGIN_419_PLAN.md`、`HOOK_GUIDE.md`。
 
 ---
 
@@ -212,7 +212,7 @@ x-protocol = HTTP/3.0
 - **最终纯服务端验收**：全新随机模拟设备身份 + `config/pure-server-build.prop` + 纯服务端 38 头 H3（头族由真机 44 头 ground truth 收敛而来，另含 H3 伪头）：
 
   ```text
-  t=1798157356  phone=18819343562  utdid=FCFq4UdAEBL51omOuoTEOzUo
+  t=1798157356  phone=<手机号>  utdid=FCFq4UdAEBL51omOuoTEOzUo
   x-sign=102  x-sgext=940(count=0x14)  x-mini-wua=101  x-gst=60
   :status=200  x-retcode=SUCCESS  x-aserver-sret=SUCCESS
   smsSid=sm2_ym48je8rgojlqdl9svqbi3x1uddcc2xi
@@ -464,7 +464,7 @@ mvn test
 ### 7.2 纯服务端离线自检（不发网络请求）
 
 ```bash
-python tools/verify_pure_server_pipeline.py 3 18819343562
+python tools/verify_pure_server_pipeline.py 3 <手机号>
 ```
 
 期望输出（每轮一行）：
@@ -479,11 +479,11 @@ python tools/verify_pure_server_pipeline.py 3 18819343562
 ### 7.3 严格纯服务端真实网关验收
 
 ```bash
-python tools/verify_pure_server_pipeline.py 3 18819343562
-python tools/pure_server_login_test.py 18819343562 C_pure_run1
+python tools/verify_pure_server_pipeline.py 3 <手机号>
+python tools/pure_server_login_test.py <手机号> C_pure_run1
 # 可选出口
-MTOP_RELAY=192.168.13.1:4433 python tools/pure_server_login_test.py 18819343562 C_relay
-MTOP_SOCKS5=127.0.0.1:7890 python tools/pure_server_login_test.py 18819343562 C_socks5
+MTOP_RELAY=192.168.13.1:4433 python tools/pure_server_login_test.py <手机号> C_relay
+MTOP_SOCKS5=127.0.0.1:7890 python tools/pure_server_login_test.py <手机号> C_socks5
 ```
 
 通过判据（缺一不可）：
@@ -585,7 +585,7 @@ PROG 是从特定静态态（固定设备态/计数/sgext 形态）符号化折�
 
 1. `git status` / `git diff` 确认纯服务端轮换配置文件未被回退。
 2. `mvn -q -DskipTests test-compile && mvn test` → 75 通过。
-3. `python tools/verify_pure_server_pipeline.py 3 18819343562` → 3/3 PASS，`sgext=940 count=0x14 pre12=c64ff6...`、`leaks=0`。
+3. `python tools/verify_pure_server_pipeline.py 3 <手机号>` → 3/3 PASS，`sgext=940 count=0x14 pre12=c64ff6...`、`leaks=0`。
 4. 需要真实发包时：`python tools/pure_server_login_test.py <手机号> <标签>`，先看 `:status=200` + `x-protocol=HTTP/3.0`，再看 `x-retcode` / `x-aserver-sret` / `smsSid`。
 5. 失败按判据表分流：`ILEGEL_SIGN` 查请求形态与同源，`EXPIRED` 查时间戳，`419` 查风控，`14100` 查 `data.wua` 与业务频控。
 6. 改任何签名相关代码后，重跑 3 与 4，并检查 `sgextFidelityStatus()` 三个补丁计数。

@@ -38,13 +38,13 @@ public class TaobaoJni extends AbstractJni {
     private static volatile byte[] deviceMac = new byte[]{0, 0, 0, 0, 0, 0};
     private static volatile String buildManufacturer = "Google";
     private static volatile String buildBrand = "google";
-    private static volatile String buildModel = "Pixel 2";
-    private static volatile String buildDevice = "walleye";
-    private static volatile String buildProduct = "walleye";
-    private static volatile String buildOs = "8.1.0";
-    private static volatile int buildSdk = 27;
+    private static volatile String buildModel = "Pixel 4 XL";
+    private static volatile String buildDevice = "coral";
+    private static volatile String buildProduct = "coral";
+    private static volatile String buildOs = "12";
+    private static volatile int buildSdk = 31;
     private static volatile String buildFingerprint =
-            "google/walleye/walleye:8.1.0/OPM1.171019.011/4448085:user/release-keys";
+            "google/coral/coral:12/SP1A.210812.016/7744874:user/release-keys";
 
     /**
      * 真机动态采集值覆盖表（cmd -> 当次采集值）。
@@ -292,6 +292,16 @@ public class TaobaoJni extends AbstractJni {
     /** SecException 构造探针：传入 code，回调内可读 native LR/栈回溯定位错误码组装点。 */
     public static volatile java.util.function.IntConsumer SEC_EXCEPTION_PROBE;
 
+    /** SG_NET 响应诊断探针：(url, response) -> void；默认 null，零开销。 */
+    public static volatile java.util.function.BiConsumer<String, String> SG_NET_RESP_PROBE;
+    /** SG_NET 请求体诊断探针：(url, body) -> void；默认 null，零开销。 */
+    public static volatile java.util.function.BiConsumer<String, byte[]> SG_NET_REQ_PROBE;
+    public static volatile java.util.function.BiConsumer<String, java.util.Map<String, String>> SG_NET_HEADER_PROBE;
+    public static volatile java.util.function.Function<String, java.util.Map<String, String>> SG_NET_HEADER_OVERRIDE;
+    /** SG_NET 请求体离线替换器：body -> body；默认 null，零开销，仅用于纯服务端受控 A/B。 */
+    public static volatile java.util.function.Function<byte[], byte[]> SG_NET_REQ_OVERRIDE;
+    public static volatile java.util.function.Function<String, byte[]> SG_NET_RESP_OVERRIDE;
+
     public static void setEmulator(com.github.unidbg.AndroidEmulator emu) {
         emulator = emu;
         requestStListeners.clear();
@@ -325,7 +335,7 @@ public class TaobaoJni extends AbstractJni {
     }
 
     /**
-     * @param internalName 系统内部代号（Pixel 2 为 walleye）；为空时才回退到营销型号。
+     * @param internalName 系统内部代号（Pixel 4 XL 为 coral）；为空时才回退到营销型号。
      */
     public static void configureProfile(String brand, String model, String osVersion,
                                         String fingerprint, String internalName) {
@@ -360,6 +370,26 @@ public class TaobaoJni extends AbstractJni {
     }
 
     /** 由 SecurityGuardEngine 在每次 70102 前用当前 SignContext 同源设备态刷新。 */
+    /** 诊断：导出当前 JNI 设备态快照（不含敏感 token 明文）。 */
+    public static java.util.Map<String, String> debugState() {
+        java.util.Map<String, String> m = new java.util.LinkedHashMap<String, String>();
+        m.put("deviceUtdid", deviceUtdid);
+        m.put("devicePackage", devicePackage);
+        m.put("deviceVersion", deviceVersion);
+        m.put("deviceAndroidId", deviceAndroidId);
+        m.put("deviceMac", java.util.Base64.getEncoder().encodeToString(deviceMac));
+        m.put("buildManufacturer", buildManufacturer);
+        m.put("buildBrand", buildBrand);
+        m.put("buildModel", buildModel);
+        m.put("buildDevice", buildDevice);
+        m.put("buildProduct", buildProduct);
+        m.put("buildOs", buildOs);
+        m.put("buildSdk", String.valueOf(buildSdk));
+        m.put("buildFingerprint", buildFingerprint);
+        m.put("preferredUmtLen", String.valueOf(preferredUmt() == null ? 0 : preferredUmt().length()));
+        return m;
+    }
+
     public static void configureDevice(String utdid, String pkgName, String version, String androidId) {
         deviceUtdid = utdid == null ? "" : utdid;
         devicePackage = pkgName == null || pkgName.isEmpty() ? PROCESS_NAME : pkgName;
@@ -720,7 +750,7 @@ public class TaobaoJni extends AbstractJni {
             case "android/os/Build$VERSION->RELEASE:Ljava/lang/String;":
                 return new StringObject(vm, buildOs);
             case "android/os/Build$VERSION->INCREMENTAL:Ljava/lang/String;":
-                return new StringObject(vm, "V14.0.5.0.TKQCNXM");
+                return new StringObject(vm, "7744874");
             case "com/taobao/android/tiga/TigaJniBridge$TIGACommonChangingType->kTGCTExperimental:Lcom/taobao/android/tiga/TigaJniBridge$TIGACommonChangingType;":
                 // 真机初始化期 Singleton 读取的 TIGA 枚举常量；未匹配时 SG 初始化中断。
                 return vm.resolveClass("com/taobao/android/tiga/TigaJniBridge$TIGACommonChangingType")
@@ -1020,20 +1050,20 @@ public class TaobaoJni extends AbstractJni {
     public static final String DATA_DIR = "/data/user/0/com.taobao.taobao";
     public static final String CODE_PATH = "/data/app/~~9j0QgXp3hA0yWk1VcJ2ZPw==/com.taobao.taobao-VeK8mPqLr2XwYz0aB1cD6e==/base.apk";
 
-    // ===== Build 设备指纹（Google Pixel 2 / Android 8.1.0）=====
+    // ===== Build 设备指纹（纯模拟 Google Pixel 4 XL / Android 12）=====
     // SG 的 DeviceInfoCapturer 采集设备指纹时会读 android.os.Build.* 静态字段。
     // 与 config/simulated-device.json、fork 的 AndroidEnvironment、DeviceEnvironment 同源。
     public static final String BUILD_MANUFACTURER = "Google";
     public static final String BUILD_BRAND = "google";
-    public static final String BUILD_MODEL = "Pixel 2";
-    public static final String BUILD_DEVICE = "walleye";
-    public static final String BUILD_PRODUCT = "walleye";
-    public static final String BUILD_BOARD = "walleye";
-    public static final String BUILD_HARDWARE = "walleye";
+    public static final String BUILD_MODEL = "Pixel 4 XL";
+    public static final String BUILD_DEVICE = "coral";
+    public static final String BUILD_PRODUCT = "coral";
+    public static final String BUILD_BOARD = "coral";
+    public static final String BUILD_HARDWARE = "coral";
     public static final String BUILD_FINGERPRINT =
-            "google/walleye/walleye:8.1.0/OPM1.171019.011/4448085:user/release-keys";
-    public static final String BUILD_ID = "OPM1.171019.011";
-    public static final String BUILD_DISPLAY = "OPM1.171019.011";
+            "google/coral/coral:12/SP1A.210812.016/7744874:user/release-keys";
+    public static final String BUILD_ID = "SP1A.210812.016";
+    public static final String BUILD_DISPLAY = "SP1A.210812.016";
 
     /** 看雪 293456 思路：固定 wall clock / 单调时钟，保证 A/B trace 只差目标输入。 */
     private static long wallTimeMillis() {
@@ -1479,7 +1509,26 @@ public class TaobaoJni extends AbstractJni {
      * URL/字节体均由 SG native 生成，服务端不构造 UMID 算法。
      */
     private static String httpBridge(String url, java.util.Map<String, String> headers, byte[] body) {
+        if (SG_NET_REQ_PROBE != null) {
+            try { SG_NET_REQ_PROBE.accept(url, body); } catch (Throwable ignored) { }
+        }
         if (url == null || url.isEmpty()) return "400|empty url";
+        // 纯服务端受控 A/B：在 SG native 完成硬件明文压缩/加密之后，替换实际发出的请求体。
+        // 探针在替换前采集原始 body，保证 baseline 与 override 两组可逐字节对照。
+        if (SG_NET_REQ_OVERRIDE != null && body != null && body.length > 0) {
+            try {
+                byte[] replaced = SG_NET_REQ_OVERRIDE.apply(body);
+                if (replaced != null && replaced.length > 0) {
+                    body = replaced;
+                    log.info("[SG_NET] 应用 SG_NET_REQ_OVERRIDE url={} len={}", url, body.length);
+                } else {
+                    log.warn("[SG_NET] 忽略非法 SG_NET_REQ_OVERRIDE 结果 url={} len={}",
+                            url, replaced == null ? -1 : replaced.length);
+                }
+            } catch (Throwable t) {
+                log.warn("[SG_NET] SG_NET_REQ_OVERRIDE 异常: {}", t.toString());
+            }
+        }
         // Native 在 unidbg 下拿不到 SG 版本，URL 的 sv 为空/"(null)"；
         // 该参数进入 UMID 请求签名域，必须补成当前 SO 的 SDK 版本。
         if (url.contains("ynuf.aliapp.org") || url.contains("mum.alibabachengdun.com")) {
@@ -1497,8 +1546,18 @@ public class TaobaoJni extends AbstractJni {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "text/plain;charset=UTF-8");
             conn.setRequestProperty("Accept-Charset", "UTF-8");
-            if (headers != null) {
-                for (java.util.Map.Entry<String, String> e : headers.entrySet()) {
+            final java.util.Map<String, String> effHeaders;
+            if (SG_NET_HEADER_OVERRIDE != null) {
+                java.util.Map<String, String> ov = SG_NET_HEADER_OVERRIDE.apply(url);
+                effHeaders = ov == null ? headers : ov;
+            } else {
+                effHeaders = headers;
+            }
+            if (SG_NET_HEADER_PROBE != null) {
+                try { SG_NET_HEADER_PROBE.accept(url, effHeaders); } catch (Throwable ignored) { }
+            }
+            if (effHeaders != null) {
+                for (java.util.Map.Entry<String, String> e : effHeaders.entrySet()) {
                     conn.setRequestProperty(e.getKey(), e.getValue());
                 }
             }
@@ -1512,12 +1571,47 @@ public class TaobaoJni extends AbstractJni {
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 in.close();
             }
-            String response = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            byte[] respBytes = out.toByteArray();
+            // 真机 Java 层 sendReportBridge 返回的是解压后的 JSON 字符串；
+            // 直接把 gzip 原始字节按 UTF-8 解码会产生 U+FFFD，导致 SG native 无法解析完整 dt。
+            if (respBytes.length > 2 && (respBytes[0] & 0xff) == 0x1f && (respBytes[1] & 0xff) == 0x8b) {
+                try (java.util.zip.GZIPInputStream gz = new java.util.zip.GZIPInputStream(
+                        new java.io.ByteArrayInputStream(respBytes))) {
+                    java.io.ByteArrayOutputStream gzOut = new java.io.ByteArrayOutputStream();
+                    byte[] gbuf = new byte[4096];
+                    int gn;
+                    while ((gn = gz.read(gbuf)) > 0) gzOut.write(gbuf, 0, gn);
+                    respBytes = gzOut.toByteArray();
+                    log.info("[SG_NET] gzip 响应已解压 {} -> {} bytes", out.size(), respBytes.length);
+                } catch (Throwable ge) {
+                    log.warn("[SG_NET] gzip 解压失败，保留原始字节: {}", ge.toString());
+                }
+            }
+            String response = new String(respBytes, java.nio.charset.StandardCharsets.UTF_8);
+            if (SG_NET_RESP_OVERRIDE != null) {
+                try {
+                    byte[] rep = SG_NET_RESP_OVERRIDE.apply(url);
+                    if (rep != null && rep.length > 0) {
+                        response = new String(rep, java.nio.charset.StandardCharsets.UTF_8);
+                        log.info("[SG_NET] 应用 SG_NET_RESP_OVERRIDE url={} len={}", url, response.length());
+                    }
+                } catch (Throwable t) {
+                    log.warn("[SG_NET] SG_NET_RESP_OVERRIDE 异常: {}", t.toString());
+                }
+            }
             log.info("[SG_NET] {} -> {} bytes={} responseLen={}",
                     url, code, body == null ? 0 : body.length, response.length());
-            if (url.contains("ynuf.aliapp.org")) {
-                // 生产链路固定采纳 SG_NET 服务端按本次模拟设备身份签发的 ck；
-                // 拒绝采纳会让 preferredUmt 与服务端会话脱节，属错误形态，不保留开关。
+            if (SG_NET_RESP_PROBE != null) {
+                try { SG_NET_RESP_PROBE.accept(url, response); } catch (Throwable ignored) { }
+            }
+            if (url.contains("ynuf.aliapp.org")
+                    && !"false".equalsIgnoreCase(System.getProperty("sg.umid.adopt-ck", "true"))) {
+                // UMID ck 是 32 位十六进制会话 cookie；真机 70102 的 preferredUmt（sub_10B554
+                // 返回值 / 40B state 块的 24B umt 来源）是 32 字符 base64 设备 umt，二者不同源。
+                // 纯服务端同源态下必须保留 profile/long-wua-state 注入的 umt，否则：
+                //   1) x-sign 的 state40 被外网 ck 覆盖，与 x-umt / data.riskControlInfo.umidToken 脱节；
+                //   2) 每次 UMID 服务签发新 ck 都改变 x-sign，离线复算与 PROG 对账全部失效。
+                // 显式 -Dsg.umid.adopt-ck=false 可关闭采纳（PureServerSignExport 默认启用）。
                 java.util.regex.Matcher ck = java.util.regex.Pattern
                         .compile("\"ck\"\\s*:\\s*\"([0-9a-fA-F]{32})\"").matcher(response);
                 if (ck.find()) {
@@ -1528,6 +1622,14 @@ public class TaobaoJni extends AbstractJni {
             if (Boolean.getBoolean("sg.trace.net")) {
                 log.info("[SG_NET_REQ] {}", body == null ? "" : new String(body, java.nio.charset.StandardCharsets.UTF_8));
                 log.info("[SG_NET_RESP] {} {}", conn.getHeaderFields(), response);
+                try {
+                    com.github.unidbg.arm.backend.Backend bk = emulator.getBackend();
+                    long lr = bk.reg_read(unicorn.Arm64Const.UC_ARM64_REG_X30).longValue();
+                    long base = com.taobao.search.sign.SecurityGuardEngine.moduleOrNull() == null
+                            ? 0L : com.taobao.search.sign.SecurityGuardEngine.moduleOrNull().base;
+                    log.info("[SG_NET_CALLER] lr=0x{} rel=0x{} url={}", Long.toHexString(lr),
+                            base == 0 ? "?" : Long.toHexString(lr - base), url);
+                } catch (Throwable ignored) { }
             }
             return code + "|" + response;
         } catch (Throwable t) {

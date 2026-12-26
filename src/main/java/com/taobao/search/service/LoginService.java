@@ -79,6 +79,13 @@ public class LoginService {
     @Value("${login.transport:http}")
     private String loginTransport;
 
+    @Value("${image.transport:http}")
+    private String imageTransport;
+
+    /** H3 纯服务端重登桥：过期后复用与 smslogin 已验签通过的 H3 通道。 */
+    @Autowired(required = false)
+    private H3LoginReloginClient h3Relogin;
+
     @Value("${login.login-utdid:}")
     private String loginUtdid;
     @Value("${login.login-device-id:}")
@@ -152,7 +159,7 @@ public class LoginService {
     @Value("${login.sdk-version:android_5.3.15}")
     private String sdkVersion;
 
-    @Value("${login.device-model:Pixel 2}")
+    @Value("${login.device-model:Pixel 4 XL}")
     private String deviceModel;
 
     @Value("${login.device-brand:google}")
@@ -538,6 +545,40 @@ public class LoginService {
         return sendCode(phone, phoneCode, null);
     }
 
+    /** 网页登录是否启用纯服务端 H3 通道（HTTP/1.1 的 prelogininfo/smslogin 已验签被拒）。 */
+    public boolean h3LoginEnabled() {
+        return h3Relogin != null
+                && ("h3".equalsIgnoreCase(loginTransport) || "h3".equalsIgnoreCase(imageTransport));
+    }
+
+    /**
+     * 网页登录发码走已验签通过的 H3 纯服务端链路：
+     * 在线 repTg/dt + 1620B SG_INNER_DATA_AVMP + key20 keyswap → 209B 原生 AVMP 长 wua。
+     * 跳过会返回 SIGNATURE_REJECTED 的 HTTP/1.1 prelogininfo，并把 smsSid 注册到会话供 confirm 使用。
+     */
+    public LoginResult sendCodeViaH3(String phone, String phoneCode, String countryCode) {
+        LoginPhone target = LoginPhone.parse(phone, phoneCode, countryCode);
+        session.clearSmsChallenge();
+        H3LoginReloginClient.Result hr = h3Relogin.sendCode(target.number);
+        LoginResult r = new LoginResult();
+        r.api = API_SEND;
+        r.signBackend = "h3-pure-server";
+        r.transport = "h3";
+        r.success = hr.success;
+        r.ret = hr.success ? "SUCCESS" : hr.ret;
+        r.http = "200".equals(hr.status) ? 200 : 0;
+        r.smsSid = hr.smsSid;
+        r.businessMessage = hr.success ? "" : hr.error;
+        r.wuaLen = 209;
+        if (hr.success && notEmpty(hr.smsSid)) {
+            session.setPhone(target.number);
+            session.captureSmsChallenge(target.international(), hr.smsSid);
+        }
+        log.info("[LOGIN] H3 网页发码 phone={} success={} ret={} smsSid={}",
+                target.number, r.success, r.ret, r.smsSid == null ? "-" : r.smsSid);
+        return r;
+    }
+
     public LoginResult sendCode(String phone, String phoneCode, String countryCode) {
         LoginPhone target = LoginPhone.parse(phone, phoneCode, countryCode);
         session.clearSmsChallenge();
@@ -576,6 +617,9 @@ public class LoginService {
         if (smsCode == null || !smsCode.matches("\\d{4,8}"))
             throw new IllegalArgumentException("验证码格式不正确（4-8 位数字）");
         smsSid = session.resolveSmsSid(target.international(), smsSid);
+        if (h3Relogin != null && h3Relogin.hasChallenge()) {
+            return confirmViaH3(target.number, smsCode, smsSid);
+        }
         long now = clockMillis();
         String trace = "sms_" + now;
         LoginChainTrace.begin(API_LOGIN);
@@ -657,7 +701,7 @@ public class LoginService {
 
     /** App 的自动登录会话恢复；成功时按同一登录成功链更新会话。 */
     public LoginResult autoLogin() {
-        if (!session.isLoggedIn() || !notEmpty(session.autoLoginToken())) {
+        if (!notEmpty(session.mtopUid()) || !notEmpty(session.autoLoginToken())) {
             LoginResult r = new LoginResult();
             r.api = API_AUTOLOGIN;
             r.ret = "LOCAL_ERROR::缺少本地会话或 autoLoginToken";
@@ -672,6 +716,123 @@ public class LoginService {
         String data = ClientLoginRequest.autoLoginData(dev, session.mtopUid(),
                 session.autoLoginToken(), now, "auto_" + now, w);
         return call(API_AUTOLOGIN, data, true, false, session.phone(), null);
+    }
+
+    /** H3 纯服务端重登：提交验证码并把 H3 smslogin 下发的 Cookie 写回持久化缓存。 */
+    private LoginResult confirmViaH3(String phone, String smsCode, String smsSid) {
+        H3LoginReloginClient.Result hr = h3Relogin.confirm(phone, smsCode, smsSid);
+        LoginResult r = new LoginResult();
+        r.api = API_LOGIN;
+        r.signBackend = "h3-pure-server";
+        r.transport = "h3";
+        r.smsSid = smsSid;
+        r.success = hr.success;
+        r.loggedIn = hr.success;
+        r.ret = hr.success ? "SUCCESS" : hr.ret;
+        r.http = "200".equals(hr.status) ? 200 : 0;
+        if (!hr.success) {
+            r.businessMessage = hr.error;
+            return r;
+        }
+        List<String> cookies = new ArrayList<String>();
+        for (String kv : hr.cookieHeader.split("; ")) {
+            cookies.add(kv + "; Domain=.taobao.com; Path=/");
+        }
+        String sid = notEmpty(hr.sid) ? hr.sid : cookieValue(cookies, "cookie2");
+        String uid = notEmpty(hr.uid) ? hr.uid : cookieValue(cookies, "unb");
+        boolean accepted = session.acceptLogin(phone, sid, uid, null, null, null, null,
+                hr.autoLoginToken, null, null, null, cookies);
+        r.sessionIncomplete = !accepted;
+        r.loggedIn = accepted;
+        r.mtopSid = sid;
+        r.mtopUid = uid;
+        r.autoLoginToken = hr.autoLoginToken;
+        r.cookieKeys = session.cookieKeys();
+        if (notEmpty(hr.expires)) {
+            try { session.setAuthExpiresAt(Long.parseLong(hr.expires)); } catch (Exception ignored) { }
+        }
+        return r;
+    }
+
+    private static String cookieValue(List<String> cookies, String name) {
+        for (String sc : cookies) {
+            String kv = sc.split(";", 2)[0].trim();
+            int eq = kv.indexOf('=');
+            if (eq > 0 && name.equals(kv.substring(0, eq).trim())) return kv.substring(eq + 1).trim();
+        }
+        return "";
+    }
+
+    /**
+     * 缓存登录授权过期后的自动重登：
+     *   1) 先用缓存的 autoLoginToken 走 mtop.alibaba.havana.login.autologin 静默刷新；
+     *   2) 自动登录不可用时对缓存手机号重发短信验证码，等待 /api/login/confirm 提交验证码。
+     *
+     * 返回结果的 smsSent=true 表示已发码、需用户提供验证码后再次调用 /api/login/confirm；
+     * 绝不伪造登录成功。
+     */
+    public LoginResult reloginIfExpired(String reason, String overridePhone) {
+        if (session.isAuthExpired()) {
+            log.info("[LOGIN] 缓存授权过期({})，触发重新登录", reason);
+        } else {
+            session.markExpired(reason);
+        }
+        if (notEmpty(session.autoLoginToken())) {
+            LoginResult auto = autoLogin();
+            if (auto.loggedIn) {
+                auto.refreshed = true;
+                log.info("[LOGIN] 授权过期后 autoLogin 静默恢复成功 api={} ret={}", auto.api, auto.ret);
+                return auto;
+            }
+            log.warn("[LOGIN] 授权过期后 autoLogin 失败 ret={}，转为短信验证码重登", auto.ret);
+        }
+        String targetPhone = notEmpty(overridePhone) ? overridePhone : session.phone();
+        if (!notEmpty(targetPhone)) {
+            LoginResult r = new LoginResult();
+            r.api = API_AUTOLOGIN;
+            r.ret = "LOCAL_ERROR::缓存授权缺少手机号，无法自动重新登录";
+            return r;
+        }
+        boolean h3Mode = h3LoginEnabled();
+        if (h3Mode) {
+            H3LoginReloginClient.Result hr = h3Relogin.sendCode(targetPhone);
+            LoginResult r = new LoginResult();
+            r.api = API_SEND;
+            r.signBackend = "h3-pure-server";
+            r.transport = "h3";
+            r.success = hr.success;
+            r.ret = hr.success ? "SUCCESS" : hr.ret;
+            r.businessMessage = hr.success ? "" : hr.error;
+            r.http = "200".equals(hr.status) ? 200 : 0;
+            r.smsSid = hr.smsSid;
+            r.smsSent = hr.success && notEmpty(hr.smsSid);
+            if (r.smsSent) {
+                session.setPhone(targetPhone);
+                session.captureSmsChallenge("+86" + targetPhone, hr.smsSid);
+            }
+            log.info("[LOGIN] H3 授权过期后已重发短信验证码 phone={} smsSent={} smsSid={}",
+                    targetPhone, r.smsSent, r.smsSid);
+            return r;
+        }
+        LoginResult pre = prelogin(targetPhone, "+86", "CN");
+        if (pre.success && "true".equalsIgnoreCase(pre.needLogout)) {
+            logout();
+            pre = prelogin(targetPhone, "+86", "CN");
+        }
+        if (!pre.success) {
+            LoginResult r = new LoginResult();
+            r.api = API_PRELOGIN;
+            r.ret = pre.ret;
+            r.businessCode = pre.businessCode;
+            r.businessMessage = pre.businessMessage;
+            r.smsSent = false;
+            return r;
+        }
+        LoginResult sent = sendCode(targetPhone, "+86", "CN");
+        sent.smsSent = sent.success && notEmpty(sent.smsSid);
+        log.info("[LOGIN] 授权过期后已重发短信验证码 phone={} smsSent={} smsSid={}",
+                targetPhone, sent.smsSent, sent.smsSid == null ? "-" : sent.smsSid);
+        return sent;
     }
 
     private LoginResult localError(String api, Exception e) {
@@ -1060,6 +1221,7 @@ public class LoginService {
             r.sessionIncomplete = true;
             return;
         }
+        session.setAuthExpiresAt(r.authExpiresAt);
         r.cookieKeys = session.cookieKeys();
     }
 
@@ -1144,6 +1306,10 @@ public class LoginService {
                 r.site = firstNonEmpty(sessionData.getString("site"), value == null ? null : value.getString("site"));
                 r.autoLoginToken = firstNonEmpty(sessionData.getString("autoLoginToken"),
                         value == null ? null : value.getString("autoLoginToken"));
+                if (sessionData.get("expires") != null) {
+                    try { r.authExpiresAt = sessionData.getLongValue("expires"); }
+                    catch (Exception ignored) { r.authExpiresAt = 0; }
+                }
                 r.ssoToken = firstNonEmpty(sessionData.getString("ssoToken"), sessionData.getString("havanaSsoToken"),
                         value == null ? null : value.getString("ssoToken"));
                 addStringArray(r.sessionCookies, sessionData.get("cookies"));
@@ -1247,6 +1413,9 @@ public class LoginService {
         public String mobile;
         public String site;
         public String autoLoginToken;
+        public long authExpiresAt;
+        public boolean refreshed;
+        public boolean smsSent;
         public String ssoToken;
         public String deviceTokenKey;
         public String deviceTokenSalt;

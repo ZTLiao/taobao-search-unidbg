@@ -22,8 +22,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
+import os
 import pathlib
 import re
 import sys
@@ -53,6 +55,19 @@ STATIC_PAYLOAD_TEMPLATE_HEX = (
 )
 # 现场 mask（payload[74:76] 原文），来自 A/B 样本；PROG 资产可覆盖。
 DEFAULT_PAYLOAD_MASK = bytes.fromhex("ce69")
+
+# 40B 设备静态态块（AVMP step 1069 写出口 0x40cfcce8..0x40cfcd0c）派生常量：
+#   state = ecf295 || base64decode(umt) || ver_tail(appVersion) || 0000
+#   ver_tail: 版本串 ASCII 取前 10B、不足补 '^'，分两组 4B 与 K 异或后 rotl32(...,15)，
+#             再附 [s[8] ^ c1[3], c1[3], 0x69] 共 11B。
+STATE40_LEN = 40
+STATE40_PREFIX_HEX = "ecf295"
+STATE40_SUFFIX_HEX = "0000"
+STATE40_VERSION_KEY = 0x7658A4B8
+STATE40_VERSION_ROT = 15
+STATE40_VERSION_LEN = 10
+STATE40_VERSION_PAD = ord("^")
+STATE40_VERSION_MAGIC = 0x69
 
 
 def _build_static_template() -> bytes:
@@ -93,7 +108,8 @@ def apply_mask(normalized: bytes, mask: bytes) -> bytes:
 
 
 def transform_payload(c434: bytes, asset: Dict[str, Any],
-                      device_blob: bytes = None) -> str:
+                      device_blob: bytes = None,
+                      state: Optional[bytes] = None) -> str:
     """按现场编码链生成 x-sign：PROG -> nonce[11..20] -> 76B normalized -> mask -> base64。
 
     干净 A/B 证明 PROG 的唯一目标是 c434 -> nonce[11..20]（10 字节），
@@ -117,7 +133,7 @@ def transform_payload(c434: bytes, asset: Dict[str, Any],
                if asset.get("input_mode") == "digest_input" else c434)
         if isinstance(inp, str):
             inp = inp.encode("utf-8")
-        v = eval_step(op, args, vals, c434, tbl, tbl_base, inp)
+        v = eval_step(op, args, vals, c434, tbl, tbl_base, inp, state=state)
         vals.append(v)
     if len(vals) < NONCE_LEN:
         raise ValueError("PROG 输出节点不足 %d 个，无法填充 nonce[11..20]" % NONCE_LEN)
@@ -144,7 +160,7 @@ def transform_payload(c434: bytes, asset: Dict[str, Any],
 
 def eval_step(op: str, args: List[Any], vals: List[int], c434: bytes,
               tbl: bytes, tbl_base: int, inp: Optional[bytes] = None,
-              width: int = 64) -> int:
+              width: int = 64, state: Optional[bytes] = None) -> int:
     """transform 与 transform_payload 共用的单步求值。
 
     input_mode=digest_input 时，in(off,size) 从 a1||appended 的摘要输入字节取；
@@ -154,6 +170,14 @@ def eval_step(op: str, args: List[Any], vals: List[int], c434: bytes,
     buf = c434 if inp is None else inp
     mask = (1 << width) - 1
     bits = width
+    if op == "state":
+        a = args[0] if isinstance(args[0], dict) else {"state": int(args[0])}
+        off = int(a.get("state", a.get("state_off", 0)))
+        size = int(a.get("size", 4))
+        st = state if state is not None else b""
+        if off < 0 or off + size > len(st):
+            return 0
+        return int.from_bytes(st[off:off + size], "little") & mask
     if op == "in":
         a = args[0]
         if isinstance(a, dict) and "in" in a:
@@ -169,10 +193,12 @@ def eval_step(op: str, args: List[Any], vals: List[int], c434: bytes,
             return 0
         return int.from_bytes(tbl[addr:addr + size], "little", signed=False)
     if op == "extract":
-        x = resolve(args[0], vals) & mask
+        # 源值按 64 位口径提取位段（load 的 partial_load 可能从高 32 位取字节，
+        # 不能按目的寄存器宽度先截断），结果再按目的宽度截断。
+        x = resolve(args[0], vals) & MASK64
         lsb = int(resolve(args[1], vals))
         w = int(resolve(args[2], vals))
-        return (x >> lsb) & ((1 << w) - 1)
+        return ((x >> lsb) & ((1 << w) - 1)) & mask
     if op == "combine":
         sh = (int(args[1]["shift"]) if isinstance(args[1], dict)
               else int(resolve(args[1], vals)))
@@ -231,6 +257,31 @@ def eval_step(op: str, args: List[Any], vals: List[int], c434: bytes,
         return u64(resolve(args[0], vals) | ~resolve(args[1], vals))
     if op == "neg":
         return u64(-resolve(args[0], vals))
+    if op == "mov":
+        return resolve(args[0], vals) & MASK64
+    if op == "umulh":
+        a = resolve(args[0], vals) & MASK64
+        b = resolve(args[1], vals) & MASK64
+        return ((a * b) >> 64) & MASK64
+    if op == "madd":
+        a = resolve(args[0], vals) & MASK64
+        b = resolve(args[1], vals) & MASK64
+        c = resolve(args[2], vals) & MASK64
+        return (a * b + c) & MASK64
+    if op == "msub":
+        a = resolve(args[0], vals) & MASK64
+        b = resolve(args[1], vals) & MASK64
+        c = resolve(args[2], vals) & MASK64
+        return (c - a * b) & MASK64
+    if op == "rbit":
+        x = resolve(args[0], vals) & MASK64
+        return int("{:064b}".format(x)[::-1], 2)
+    if op == "clz":
+        x = resolve(args[0], vals) & MASK64
+        return 64 - x.bit_length() if x else 64
+    if op == "rev":
+        x = resolve(args[0], vals) & MASK64
+        return int.from_bytes(x.to_bytes(8, "little"), "big")
     raise ValueError("未知 PROG op: " + str(op))
 
 
@@ -277,8 +328,95 @@ def asr64(value: int, shift: int) -> int:
     return u64(value >> shift)
 
 
+def _rotl32(value: int, n: int) -> int:
+    return ((value << n) | (value >> (32 - n))) & LOGIC64
+
+
+def version_tail(app_version: str) -> bytes:
+    """由 appVersion 派生 40B 状态块的 11B 版本尾（AVMP 0x40872f40 工作缓冲）。"""
+    s = app_version.encode("ascii")[:STATE40_VERSION_LEN].ljust(
+        STATE40_VERSION_LEN, bytes([STATE40_VERSION_PAD]))
+    c0 = _rotl32(int.from_bytes(s[0:4], "little") ^ STATE40_VERSION_KEY,
+                 STATE40_VERSION_ROT).to_bytes(4, "little")
+    c1 = _rotl32(int.from_bytes(s[4:8], "little") ^ STATE40_VERSION_KEY,
+                 STATE40_VERSION_ROT).to_bytes(4, "little")
+    return c0 + c1 + bytes([s[8] ^ c1[3], c1[3], STATE40_VERSION_MAGIC])
+
+
+def derive_state40(umt: str, app_version: str) -> bytes:
+    """由设备 profile 的 umt + appVersion 派生 40B 静态态块。
+
+    已用 A/K/P1/P2 四组静态态组合精确复现 research/s3p-state-map.json：
+      state[0:3]   = ecf295（固定前缀）
+      state[3:27]  = base64decode(umt)（32 字符 -> 24B）
+      state[27:38] = version_tail(appVersion)（11B）
+      state[38:40] = 0000（固定后缀）
+    utdid / deviceId / apdId / sdkSessionTraceID / regid 不参与该块。
+    """
+    state = (bytes.fromhex(STATE40_PREFIX_HEX)
+             + base64.b64decode(str(umt))
+             + version_tail(str(app_version))
+             + bytes.fromhex(STATE40_SUFFIX_HEX))
+    if len(state) != STATE40_LEN:
+        raise ValueError("派生 state 长度应为 %d，得到 %d" % (STATE40_LEN, len(state)))
+    return state
+
+
+def _resolve_profile_state(path: str) -> bytes:
+    """从设备 profile JSON（含 umt / appVersion）派生 40B 状态块。"""
+    data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    if isinstance(data, dict) and "result" in data and isinstance(data["result"], dict):
+        data = data["result"]
+    if not isinstance(data, dict) or "umt" not in data or "appVersion" not in data:
+        raise KeyError("profile 必须包含 umt 与 appVersion: " + str(path))
+    return derive_state40(data["umt"], data["appVersion"])
+
+
+def selfcheck_state40() -> int:
+    """内置向量自检：4 组静态态组合对应 A/K/P1/P2 的 40B 状态块。"""
+    umt_a = "JprKIFgtUXS7wAxh7C6o4gUTOTJlAwDR"
+    umt_k = "8zGNmp1w7broFQS7OIe7+Llaoklr3rhF"
+    vectors = [
+        ("A", umt_a, "10.69.0",
+         "ecf295269aca20582d5174bbc00c61ec2ea8e205133932650300d13ba0444a349440451b45690000"),
+        ("K", umt_k, "10.69.10",
+         "ecf295f3318d9a9d70edbae81504bb3887bbf8b95aa2496bdeb8453ba0444a34a340c59bc5690000"),
+        ("p1", umt_k, "10.69.0",
+         "ecf295f3318d9a9d70edbae81504bb3887bbf8b95aa2496bdeb8453ba0444a349440451b45690000"),
+        ("p2", umt_a, "10.69.10",
+         "ecf295269aca20582d5174bbc00c61ec2ea8e205133932650300d13ba0444a34a340c59bc5690000"),
+    ]
+    ok = True
+    for name, umt, ver, expected in vectors:
+        got = derive_state40(umt, ver).hex()
+        match = got == expected
+        ok = ok and match
+        print("[PXSIGN] state40 %s umt=%s ver=%s match=%s" %
+              (name, umt[:8], ver, "1" if match else "0"))
+        if not match:
+            print("[PXSIGN]   expected=" + expected)
+            print("[PXSIGN]   got     =" + got)
+    return 0 if ok else 2
+
+
+def state_to_device_blob(state: bytes, asset: Dict[str, Any]) -> bytes:
+    """c434_state40 模式：40B 静态态块 -> 44B device_blob（payload[26:70]）。
+
+    现场 4 组静态态组合（A/K/P1/P2）验证：device_blob =
+    固定 4B 前缀 + 状态块半字节流左移 4bit（去掉首 nibble、末尾补常数 nibble）。
+    """
+    want = int(asset.get("state_len", 40))
+    if len(state) != want:
+        raise ValueError("state 长度应为 %d，得到 %d" % (want, len(state)))
+    prefix = bytes.fromhex(asset.get("device_blob_prefix", "9236b79e"))
+    pad = str(asset.get("device_blob_pad_nibble", "d"))
+    shifted = state.hex()[1:] + pad
+    return prefix + bytes.fromhex(shifted)
+
+
 def transform(c434: bytes, asset: Dict[str, Any],
-              digest_input: Optional[bytes] = None) -> str:
+              digest_input: Optional[bytes] = None,
+              state: Optional[bytes] = None) -> str:
     """按直线 PROG 生成 x-sign（单一求值器，支持 32/64 位与摘要输入模式）。"""
     prog = asset.get("prog")
     out = asset.get("out")
@@ -304,10 +442,26 @@ def transform(c434: bytes, asset: Dict[str, Any],
             op = step[0]
             args = step[1] if len(step) > 1 else []
             width = 64
-        v = eval_step(op, args, vals, c434, tbl, tbl_base, inp, width)
+        v = eval_step(op, args, vals, c434, tbl, tbl_base, inp, width,
+                      state=state)
         vals.append(v)
 
-    chars = list(xtmpl)
+    if asset.get("input_mode") == "c434_state40":
+        if state is None:
+            raise ValueError("input_mode=c434_state40 需要显式 40B state 块")
+        tmpl_hex = asset.get("payload_template")
+        if not tmpl_hex:
+            raise KeyError("c434_state40 资产必须包含 payload_template")
+        norm = bytearray(bytes.fromhex(tmpl_hex))
+        if len(norm) != PAYLOAD_LEN:
+            raise ValueError("payload_template 长度错误: %d" % len(norm))
+        norm[26:70] = state_to_device_blob(state, asset)
+        mask = bytes.fromhex(asset.get("payload_mask", "5d4a"))
+        if len(mask) != 2:
+            raise ValueError("payload_mask 必须 2 字节")
+        chars = list(encode_payload(apply_mask(bytes(norm), mask)))
+    else:
+        chars = list(xtmpl)
     for entry in out:
         if len(entry) == 3:
             node, byte_index, sign_index = int(entry[0]), int(entry[1]), int(entry[2])
@@ -494,11 +648,50 @@ def selfcheck_nonce() -> int:
     return 0 if ok else 2
 
 
+def _sample_key(path: str) -> str:
+    base = os.path.basename(path)
+    if base == "sign-input.json":
+        return os.path.basename(os.path.dirname(path))
+    stem = os.path.splitext(base)[0]
+    for pre in ("sign-input-s3p-", "sign-input-probe-", "sign-input-"):
+        if stem.startswith(pre):
+            return stem[len(pre):]
+    return stem
+
+
+def _resolve_state(arg: str, sample_path: str) -> bytes:
+    """解析 --state：直接 40B hex、含 hex 的文件，或样本名 -> hex 的 JSON 映射。"""
+    text = arg.strip()
+    if pathlib.Path(text).is_file():
+        text = pathlib.Path(text).read_text(encoding="utf-8").strip()
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            key = _sample_key(sample_path)
+            if key not in data:
+                raise KeyError("状态映射中没有样本 %s（可用：%s）" %
+                               (key, ",".join(sorted(data))))
+            text = str(data[key])
+        elif isinstance(data, str):
+            text = data
+    if text.startswith("0x"):
+        text = text[2:]
+    return bytes.fromhex(text)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sample", default="target/live-bridge-smoke.json")
     ap.add_argument("--prog")
+    ap.add_argument("--state", default="",
+                    help="input_mode=c434_state40 的 40B 状态块（hex / 文件 / 映射 JSON）")
+    ap.add_argument("--profile", default="",
+                    help="设备 profile JSON（含 umt/appVersion），自动派生 40B 状态块")
     ap.add_argument("--out", default="target/pure-xsign-context.json")
+    ap.add_argument("--selfcheck-state40", action="store_true",
+                    help="自检 40B 状态块派生公式（A/K/P1/P2 四组静态态）")
     ap.add_argument("--write-prog-template")
     ap.add_argument("--selfcheck-nonce", action="store_true",
                     help="验证模板+nonce+mask 闭环（OUT 编码链，不含 PROG 变换）")
@@ -508,6 +701,9 @@ def main() -> int:
 
     if a.selfcheck_nonce:
         return selfcheck_nonce()
+
+    if a.selfcheck_state40:
+        return selfcheck_state40()
 
     if a.write_prog_template:
         write_template(a.write_prog_template)
@@ -539,7 +735,21 @@ def main() -> int:
                 + str(bundle.get("x-sgext", "")))
     digest_input = (a1 + appended).encode("utf-8")
     c434 = hashlib.md5(digest_input).digest()
-    generated = transform(c434, asset, digest_input)
+    state = None
+    if asset.get("input_mode") == "c434_state40":
+        if a.state:
+            state = _resolve_state(a.state, a.sample)
+        elif a.profile:
+            state = _resolve_profile_state(a.profile)
+        elif bundle.get("umt") and bundle.get("appVersion"):
+            state = derive_state40(bundle["umt"], bundle["appVersion"])
+        else:
+            print("[PXSIGN] input_mode=c434_state40 需要 --profile（umt/appVersion）或 --state（40B hex/映射文件）")
+            return 2
+        if len(state) != int(asset.get("state_len", STATE40_LEN)):
+            print("[PXSIGN] state 长度错误: %d" % len(state))
+            return 2
+    generated = transform(c434, asset, digest_input, state=state)
     expected = str(bundle.get("x-sign", ""))
     print("[PXSIGN] x-sign=" + generated)
     if expected:

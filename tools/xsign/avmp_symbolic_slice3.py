@@ -120,6 +120,99 @@ def digest_info(raws: List[bytes], texts: List[bytes]) -> Optional[Tuple[int, in
     return None
 
 
+SHIFT_KINDS = {"lsl", "lsr", "asr", "ror"}
+EXT_KINDS = {"uxtb", "uxth", "uxtw", "sxtb", "sxth", "sxtw"}
+
+
+def parse_alu_operands(insn: str) -> List[dict]:
+    """解析 capstone 的 o 字段（不含助记符）："x3, x10, x3, lsl #6"。
+
+    返回操作数列表（不含目的寄存器）：
+      {"reg": idx, "width32": bool, "mod": "lsl"|"uxtw"|None, "amt": int|None}
+      {"imm": int}
+    """
+    parts = [t.strip() for t in (insn or "").split(",") if t.strip()]
+    ops: List[dict] = []
+    for raw in parts[1:]:
+        toks = raw.lower().split()
+        if not toks:
+            continue
+        t = toks[0]
+        if t in SHIFT_KINDS or t in EXT_KINDS:
+            if ops and "imm" not in ops[-1]:
+                ops[-1]["mod"] = t
+                if len(toks) > 1 and toks[1].startswith("#"):
+                    try:
+                        ops[-1]["amt"] = int(toks[1][1:], 0)
+                    except ValueError:
+                        pass
+            continue
+        if t.startswith("#"):
+            try:
+                v = int(t[1:], 0)
+            except ValueError:
+                continue
+            if ops and "imm" not in ops[-1] and "mod" in ops[-1] \
+                    and ops[-1]["mod"] in SHIFT_KINDS \
+                    and ops[-1].get("amt") is None:
+                ops[-1]["amt"] = v
+            else:
+                ops.append({"imm": v})
+            continue
+        if t in ("xzr", "wzr", "sp", "wsp"):
+            ops.append({"imm": 0})
+            continue
+        m = re.fullmatch(r"([xw])(\d+)", t)
+        if m:
+            reg = int(m.group(2))
+            if reg > 30:
+                ops.append({"imm": 0})
+                continue
+            ops.append({"reg": reg, "width32": m.group(1) == "w",
+                        "mod": None, "amt": None})
+            continue
+        # 其它操作数（如寄存器列表/地址）不在 ALU 分支出现，忽略
+    return ops
+
+
+def apply_mod_vals(vals: Val3, op: dict) -> Val3:
+    """对三路寄存器值应用 shift/extend 修饰（64 位口径）。"""
+    mod = op.get("mod")
+    if not mod:
+        return vals
+    amt = int(op.get("amt") or 0)
+    out = []
+    for v in vals:
+        x = v & MASK64
+        if mod == "lsl":
+            r = (x << (amt & 63)) & MASK64
+        elif mod == "lsr":
+            r = x >> (amt & 63)
+        elif mod == "asr":
+            if x & (1 << 63):
+                r = x >> (amt & 63) | ((~0 << (64 - (amt & 63))) & MASK64)
+            else:
+                r = x >> (amt & 63)
+        elif mod == "ror":
+            r = ((x >> (amt & 63)) | (x << ((64 - amt) & 63))) & MASK64
+        elif mod == "uxtb":
+            r = x & 0xFF
+        elif mod == "uxth":
+            r = x & 0xFFFF
+        elif mod == "uxtw":
+            r = x & 0xFFFFFFFF
+        elif mod in ("sxtb", "sxth", "sxtw"):
+            bits = {"sxtb": 8, "sxth": 16, "sxtw": 32}[mod]
+            vv = x & ((1 << bits) - 1)
+            if vv & (1 << (bits - 1)):
+                vv -= 1 << bits
+            r = vv & MASK64
+        else:
+            r = x
+        out.append(r & MASK64)
+    return (out[0], out[1], out[2])
+
+
 class SliceBuilder3:
     def __init__(self, texts: List[str], max_nodes: int):
         self.texts = texts
@@ -235,6 +328,22 @@ class SliceBuilder3:
             self.reg_expr[idx] = expr
         self.reg_val[idx] = vals
 
+    @staticmethod
+    def write_val(writes: List[list], reg: int, s: int, old: int) -> int:
+        """三路 trace 的 w 列表按“值变化才记录”裁剪，某一路可能缺该寄存器写；
+        缺省时沿用该路旧值。"""
+        for x in writes[s]:
+            if int(x[0]) == reg:
+                return int(x[2])
+        return int(old)
+
+    @staticmethod
+    def write_vals(writes: List[list], reg: int,
+                   old: Val3) -> Val3:
+        return (SliceBuilder3.write_val(writes, reg, 0, old[0]),
+                SliceBuilder3.write_val(writes, reg, 1, old[1]),
+                SliceBuilder3.write_val(writes, reg, 2, old[2]))
+
     def mem_load(self, addr: int, size: int, vals: Val3,
                  pc: int, step: int, insn: str) -> Optional[int]:
         if size <= 0 or size > 16:
@@ -344,11 +453,17 @@ class SliceBuilder3:
             return
 
         if m in LOAD_OPS:
-            dests = {int(x[0]) for x in writes[0]}
-            if not dests:
+            left = insn.split("[")[0]
+            dest_regs: List[int] = []
+            for gm in re.finditer(r"(?<![a-z0-9])([xw])(\d+)", left):
+                ri = int(gm.group(2))
+                if ri <= 30:
+                    dest_regs.append(ri)
+            if not dest_regs:
                 first = reg_index(insn)
                 if first is not None:
-                    dests = {first}
+                    dest_regs = [first]
+            dests = set(dest_regs)
             nload = min(len(loads[0]), len(loads[1]), len(loads[2]))
             for i in range(nload):
                 addr = int(loads[0][i][0])
@@ -379,29 +494,41 @@ class SliceBuilder3:
                         if n.get("addr_expr") is None:
                             n["addr_expr"] = addr_expr
                 self.mem_store(addr, size, expr, vals)
-                nw = min(len(writes[0]), len(writes[1]), len(writes[2]))
-                if nw == nload:
-                    d = int(writes[0][i][0])
-                    v3 = tuple(int(writes[s][i][2]) for s in range(3))
-                    self.set_reg(d, expr, v3)
-                else:
-                    for d in dests:
-                        self.set_reg(d, expr, vals)
+                d = (dest_regs[i] if i < len(dest_regs)
+                     else (dest_regs[-1] if dest_regs else None))
+                if d is not None:
+                    self.set_reg(d, expr, vals)
             return
 
         if m in STORE_OPS:
-            src = reg_index(insn)
+            # stp 等一条指令多个 store 时，每个元素对应各自源寄存器
+            left = insn.split("[")[0]
+            src_regs: List[int] = []
+            for gm in re.finditer(r"(?<![a-z0-9])([xw])(\d+)", left):
+                ri = int(gm.group(2))
+                if ri <= 30:
+                    src_regs.append(ri)
             nstore = min(len(stores[0]), len(stores[1]), len(stores[2]))
             for i in range(nstore):
+                src = (src_regs[i] if i < len(src_regs)
+                       else (src_regs[-1] if src_regs else None))
                 addr = int(stores[0][i][0])
                 addrs = (addr, int(stores[1][i][0]), int(stores[2][i][0]))
                 size = int(stores[0][i][1])
                 vals = tuple(int(stores[s][i][2]) for s in range(3))
-                if vals[0] == vals[1] == vals[2]:
+                # 先看源寄存器是否已有结构性污点表达式：即使三路观测值恰好相同
+                # （如进位 bit 在 A/B/C 同为 1），也必须保留表达式，不能按值折叠成常量。
+                src_expr = None
+                if src is not None:
+                    if src in self.reg_expr:
+                        src_expr = {"v": self.reg_expr[src]}
+                    elif not (vals[0] == vals[1] == vals[2]):
+                        src_expr = self.arg_for_reg(src, vals, pc, insn)
+                if src_expr is not None:
+                    expr = src_expr
+                elif vals[0] == vals[1] == vals[2]:
                     self.mem_store(addr, size, None, vals)
                     continue
-                if src is not None:
-                    expr = self.arg_for_reg(src, vals, pc, insn)
                 else:
                     expr = {"v": self.sym_leaf(addrs, pc, vals, insn)}
                 if isinstance(expr, dict):
@@ -421,36 +548,66 @@ class SliceBuilder3:
             return
 
         if m in ALU_OPS or m.startswith("b."):
-            dests = {int(x[0]) for x in writes[0]}
-            if not dests and m in ALU_OPS:
-                first = reg_index(insn)
-                if first is not None:
-                    dests = {first}
-            src_regs = [r for r in regs_of(insn) if r not in dests]
-            args: List[Any] = []
-            for r in src_regs:
+            if m.startswith("b."):
+                return
+            dests: Set[int] = set()
+            first = reg_index(insn)
+            if first is not None:
+                dests.add(first)
+            for s in range(3):
+                for x in writes[s]:
+                    dests.add(int(x[0]))
+            ops = parse_alu_operands(insn)
+            args = []
+            for op in ops:
+                if "imm" in op:
+                    args.append(op["imm"])
+                    continue
+                r = int(op["reg"])
                 pa = tuple(self.reg_val.get(r, (0, 0, 0)))
-                args.append(self.arg_for_reg(r, pa, pc, insn))
-            for imm in imms_of(insn):
-                args.append(imm)
+                a = self.arg_for_reg(r, pa, pc, insn)
+                mod = op.get("mod")
+                if not mod:
+                    args.append(a)
+                    continue
+                if isinstance(a, int):
+                    # 常量操作数：直接按修饰后的三路寄存器值判断
+                    mv = apply_mod_vals((a, a, a), op)
+                    args.append(mv[0])
+                    continue
+                mvals = apply_mod_vals(pa, op)
+                if mod == "uxtw" or mod in ("uxtb", "uxth"):
+                    mask = {"uxtw": 0xFFFFFFFF, "uxtb": 0xFF,
+                            "uxth": 0xFFFF}[mod]
+                    aid = self.add_node("and", [a, mask], mvals, pc, step,
+                                        insn + " (%s)" % mod)
+                else:
+                    nargs: List[Any] = [a]
+                    if mod in SHIFT_KINDS:
+                        nargs.append(int(op.get("amt") or 0))
+                    aid = self.add_node(mod, nargs, mvals, pc, step,
+                                        insn + " (%s)" % mod)
+                args.append({"v": aid})
             tainted_args = any(isinstance(x, dict) and x.get("v") in self.tainted
                                for x in args)
             expr = None
             if tainted_args and len(self.nodes) < self.max_nodes:
-                vals = tuple(int(writes[s][0][2]) if writes[s] else 0
-                             for s in range(3))
+                d0 = min(dests) if dests else 0
+                old0 = self.reg_val.get(d0, (0, 0, 0))
+                vals = self.write_vals(writes, d0, old0)
                 expr = self.add_node(m, args, vals, pc, step, insn)
             for d in dests:
-                vals = tuple(
-                    int(writes[s][0][2]) if writes[s]
-                    else self.reg_val.get(d, (0, 0, 0))[s]
-                    for s in range(3))
+                old = self.reg_val.get(d, (0, 0, 0))
+                vals = self.write_vals(writes, d, old)
                 self.set_reg(d, expr, vals)
             return
 
-        for i in range(min(len(writes[0]), len(writes[1]), len(writes[2]))):
-            d = int(writes[0][i][0])
-            vals = tuple(int(writes[s][i][2]) for s in range(3))
+        regs_un = sorted({int(x[0]) for s in range(3) for x in writes[s]})
+        if not regs_un:
+            return
+        for d in regs_un:
+            old = self.reg_val.get(d, (0, 0, 0))
+            vals = self.write_vals(writes, d, old)
             if not (vals[0] == vals[1] == vals[2]) and len(self.nodes) < self.max_nodes:
                 expr = self.add_node("sym", ["unmodeled@0x%x" % pc], vals,
                                      pc, step, insn, kind="symbolic_leaf",

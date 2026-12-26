@@ -202,6 +202,26 @@ public class SecurityGuardEngine {
                         return FileResult.success(new SimpleFileIO(oflags, mirror, path));
                     }
                 }
+                // 真机 /proc 环境镜像（默认关闭，-Dsg.proc.mirror=<dir>）：
+                // SG 冷启动直 syscall 读取 /proc/<pid>/maps、status、task/*/status、
+                // /proc/net/unix 做运行环境判定；unidbg 默认 FileSystem 无这些路径。
+                String procMirror = System.getProperty("sg.proc.mirror");
+                if (procMirror != null && path != null) {
+                    String rel = null;
+                    if (path.matches("/proc/(\\d+|self)/maps")) rel = "proc/self/maps";
+                    else if (path.matches("/proc/(\\d+|self)/status")) rel = "proc/self/status";
+                    else if (path.matches("/proc/\\d+/task/\\d+/status")) rel = "proc/self/task/self/status";
+                    else if ("/proc/net/unix".equals(path)) rel = "proc/net/unix";
+                    if (rel != null) {
+                        File mirror = new File(procMirror, rel);
+                        if (mirror.isFile()) {
+                            if (Boolean.getBoolean("sg.trace.io")) {
+                                System.out.println("[SG_IO] PROC MIRROR HIT " + path + " -> " + mirror);
+                            }
+                            return FileResult.success(new SimpleFileIO(oflags, mirror, path));
+                        }
+                    }
+                }
                 File f = mapFile(path, soPath, apkPath, mainZipPath, totemPath);
                 if (f != null && f.exists()) {
                     return FileResult.success(new SimpleFileIO(oflags, f, path));
@@ -250,7 +270,53 @@ public class SecurityGuardEngine {
         });
 
         Memory memory = emulator.getMemory();
-        memory.setLibraryResolver(new AndroidResolver(23));
+        // 纯服务端补环境：AndroidResolver(23) 无 libandroid.so，SG BCU 脚本 dlopen 失败后
+        // 通过 repTd.json?e=2055 上报 failed_tasks error=4003 / "ALooper_acquire"。
+        // 挂最小 ARM64 shim（仅导出 ALooper_* / ASensorManager_* 空实现）使 BCU 任务可正常运行。
+        memory.setLibraryResolver(new AndroidResolver(23) {
+            @Override
+            public com.github.unidbg.spi.LibraryFile resolveLibrary(
+                    com.github.unidbg.Emulator<?> emu, String name) {
+                if ("libandroid.so".equals(name)) {
+                    File shim = new File("native/libandroid.so");
+                    if (shim.isFile()) {
+                        return new com.github.unidbg.linux.android.ElfLibraryFile(shim, true);
+                    }
+                }
+                return super.resolveLibrary(emu, name);
+            }
+        });
+
+        // 以 VirtualModule 注册 libandroid.so 的 ALooper_* / ASensorManager_* 桩符号，
+        // 避免 SG BCU 因 dlopen/dlsym 失败向 repTd.json?e=2055 上报 error=4003。
+        if (Boolean.getBoolean("sg.libandroid.virtual")) {
+            final com.github.unidbg.memory.SvcMemory svcMemory = emulator.getSvcMemory();
+            new com.github.unidbg.virtualmodule.VirtualModule<Void>(emulator, "libandroid.so") {
+                @Override
+                protected void onInitialize(com.github.unidbg.Emulator<?> emu, Void unused,
+                        java.util.Map<String, com.github.unidbg.pointer.UnidbgPointer> symbols) {
+                    String[] names = {
+                            "ALooper_forThread", "ALooper_prepare", "ALooper_acquire", "ALooper_release",
+                            "ALooper_pollAll", "ALooper_pollOnce", "ALooper_wake", "ALooper_addFd",
+                            "ALooper_removeFd", "AInputQueue_attachLooper", "AInputQueue_detachLooper",
+                            "ANativeActivity_finish", "ASensorManager_getInstance",
+                            "ASensorEventQueue_disableSensor", "ASensorEventQueue_enableSensor",
+                            "ASensorEventQueue_getEvents", "ASensorEventQueue_setEventRate",
+                            "ASensorManager_createEventQueue", "ASensorManager_destroyEventQueue"
+                    };
+                    for (final String n : names) {
+                        symbols.put(n, svcMemory.registerSvc(new com.github.unidbg.arm.Arm64Svc(n) {
+                            @Override
+                            public com.github.unidbg.pointer.UnidbgPointer onRegister(
+                                    com.github.unidbg.memory.SvcMemory sm, int svcNumber) {
+                                return sm.allocate(4, n);
+                            }
+                            @Override public long handle(com.github.unidbg.Emulator<?> e) { return 0L; }
+                        }));
+                    }
+                }
+            }.register(memory);
+        }
 
         File apk = new File(apkPath);
         vm = emulator.createDalvikVM(apk.exists() ? apk : null);
@@ -267,6 +333,7 @@ public class SecurityGuardEngine {
         installSgextFidelityHooks();
         dm.callJNI_OnLoad(emulator);
         hookNativeTokenGetter();
+        installKey20EeidKeyswap();
         utNativeTable = UtNativeTableBuilder.attach(emulator, module);
         log.info("SecurityGuard SO 加载完成 base=0x{} JNI_OnLoad OK", Long.toHexString(module.base));
 
@@ -408,6 +475,19 @@ public class SecurityGuardEngine {
                 } catch (Throwable ignored) { }
             }
             return ret;
+        }
+        @Override
+        public int write(byte[] data) {
+            int n = super.write(data);
+            if (Boolean.getBoolean("sg.trace.4jjd.write") && path != null && path.contains(".4jjd")) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < Math.min(n, 256); i++) {
+                    sb.append(String.format("%02x", data[i] & 0xff));
+                }
+                System.out.println("[JJD_WRITE] path=" + path + " ino=" + inode + " n=" + n
+                        + " hex=" + sb);
+            }
+            return n;
         }
         @Override
         public int read(Backend backend, com.sun.jna.Pointer buf, int count) {
@@ -563,6 +643,79 @@ public class SecurityGuardEngine {
         }
     }
 
+    /**
+     * AVMP M1g eeid 解密密钥对齐（纯服务端零真机密钥硬编码）：
+     * 真机在 0x118ef0 用 key20 = SHA1(141B RSA DER + &pkg&ino_data&ino_files&\0)
+     * 解密 128B sdfsd-0 载荷得到 112B M1g base64；纯服务端 AVMP 此前误用 SG_SDFSDS_KEY
+     * (37871b9b...) 导致解出乱码、只产 101B 短 wua。
+     * 仅当 W1=20 / W5=128 / 当前密钥为 SG_SDFSDS_KEY 且用 Key20Deriver 派生 key20
+     * 解密该 128B 输入确为合法 PKCS#7 + "M1g" 明文时，才把 key/IV 指针切到派生 key20，
+     * 由原生 AVMP 自行完成 M1g 消费与 64B→144B 长 wua 正文加密。
+     * -Dsg.keyswap.key20=false 可关闭。
+     */
+    private void installKey20EeidKeyswap() {
+        if ("false".equalsIgnoreCase(System.getProperty("sg.keyswap.key20", "true"))) {
+            log.info("key20 eeid keyswap 已关闭");
+            return;
+        }
+        try {
+            final byte[] key20 = Key20Deriver.deriveFromProperties();
+            final String sdfsKeyHex = "37871b9b91212f977bc064eb7dc297fb";
+            final byte[] keyIv = new byte[36];
+            System.arraycopy(key20, 0, keyIv, 0, 20);
+            System.arraycopy(key20, 0, keyIv, 20, 16);
+            final long keyBuf = emulator.getMemory().malloc(64, true).getPointer().peer;
+            emulator.getBackend().mem_write(keyBuf, keyIv);
+            final long entry = module.base + 0x118ef0L;
+            final int[] swaps = {0};
+            emulator.getBackend().hook_add_new(new CodeHook() {
+                @Override public void onAttach(UnHook h) { }
+                @Override public void detach() { }
+                @Override public void hook(Backend bk, long address, int size, Object user) {
+                    try {
+                        int w1 = bk.reg_read(Arm64Const.UC_ARM64_REG_W1).intValue();
+                        int w5 = bk.reg_read(Arm64Const.UC_ARM64_REG_W5).intValue();
+                        long x0 = bk.reg_read(Arm64Const.UC_ARM64_REG_X0).longValue();
+                        long x2 = bk.reg_read(Arm64Const.UC_ARM64_REG_X2).longValue();
+                        long x4 = bk.reg_read(Arm64Const.UC_ARM64_REG_X4).longValue();
+                        if (w1 != 20 || w5 != 128 || x0 < 0x10000L || x4 < 0x10000L) return;
+                        byte[] curKey = bk.mem_read(x0, 16);
+                        StringBuilder sb = new StringBuilder();
+                        for (byte c : curKey) sb.append(String.format("%02x", c & 0xff));
+                        if (!sdfsKeyHex.equals(sb.toString())) return;
+                        if (x2 >= 0x10000L) {
+                            byte[] curIv = bk.mem_read(x2, 16);
+                            StringBuilder ivsb = new StringBuilder();
+                            for (byte c : curIv) ivsb.append(String.format("%02x", c & 0xff));
+                            if (!sdfsKeyHex.equals(ivsb.toString())) return;
+                        }
+                        byte[] cipher = bk.mem_read(x4, 128);
+                        javax.crypto.Cipher dec = javax.crypto.Cipher.getInstance("AES/CBC/NoPadding");
+                        dec.init(javax.crypto.Cipher.DECRYPT_MODE,
+                                new javax.crypto.spec.SecretKeySpec(key20, 0, 16, "AES"),
+                                new javax.crypto.spec.IvParameterSpec(key20, 0, 16));
+                        byte[] plain = dec.doFinal(cipher);
+                        int pad = plain[127] & 0xff;
+                        if (pad < 1 || pad > 16) return;
+                        for (int i = 128 - pad; i < 128; i++) {
+                            if ((plain[i] & 0xff) != pad) return;
+                        }
+                        if (128 - pad != 112 || plain[0] != 'M' || plain[1] != '1' || plain[2] != 'g') return;
+                        bk.reg_write(Arm64Const.UC_ARM64_REG_X0, keyBuf);
+                        bk.reg_write(Arm64Const.UC_ARM64_REG_W1, 20);
+                        bk.reg_write(Arm64Const.UC_ARM64_REG_X2, keyBuf + 20);
+                        bk.reg_write(Arm64Const.UC_ARM64_REG_W3, 16);
+                        swaps[0]++;
+                        log.info("[SG_KEYSWAP] 0x118ef0 使用纯服务端派生 key20 解密 128B M1g eeid (swaps={})", swaps[0]);
+                    } catch (Throwable ignore) { }
+                }
+            }, entry, entry + 4, "sg-key20-eeid");
+            log.info("key20 eeid keyswap hook 已安装: derived={}...", Key20Deriver.hex(key20).substring(0, 8));
+        } catch (Throwable t) {
+            log.warn("安装 key20 eeid keyswap hook 失败: {}", t.toString());
+        }
+    }
+
     private void hookWorkerCommandRead() {
         try {
             if (hookInstalled) return;
@@ -671,6 +824,17 @@ public class SecurityGuardEngine {
     private synchronized DvmObject<?> doCommand(int cmd, ArrayObject args) {
         return jnicLibrary.callStaticJniMethodObject(emulator,
                 "doCommandNative(I[Ljava/lang/Object;)Ljava/lang/Object;", cmd, args);
+    }
+
+    /** 仅用于离线研究探针：复跑指定 10101/10502 命令以定位 consumer PC，生产路径不调用。 */
+    public synchronized Object probeDoCommand(int cmd,
+            com.github.unidbg.linux.android.dvm.DvmObject<?>[] args) {
+        DvmObject<?> ret = doCommand(cmd, new ArrayObject(args));
+        return ret == null ? null : ret.getValue();
+    }
+
+    public com.github.unidbg.linux.android.dvm.VM probeVm() {
+        return vm;
     }
 
     /** init 链：10102 -> 10101 -> 10103/10104（幂等，状态在 native 内累积） */
@@ -835,6 +999,9 @@ public class SecurityGuardEngine {
     /** 诊断探针只读访问：SG SO 模块（base/size）。 */
     public Module module() { return module; }
 
+    /** 静态只读访问：供 JNI 诊断日志换算 so 相对偏移。 */
+    public static Module moduleOrNull() { return instance == null ? null : instance.module; }
+
     public Map<String, Object> sgextFidelityStatus() {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("installed", sgextFidelityInstalled);
@@ -900,11 +1067,19 @@ public class SecurityGuardEngine {
         // 否则 SG 采集不到设备身份 -> x-sign 周期填充 + x-umt 全零。
         TaobaoJni.configureDevice(ctx.getUtdid(), pkg, appVersion,
                 System.getProperty("sg.android-id", ""));
+        // 关键：每次 70102 前同步设备 umt 到 native preferredUmt。
+        // 只调用 configureDevice 而不设置 preferredUmt 时，native AVMP 的 state40 区块
+        // 会用周期填充（e4 95 重复）代替设备态，导致 x-sign 被健康守卫判 GARBAGE_X_SIGN。
+        TaobaoJni.setPreferredUmt(ctx.getUmt());
 
         ensureInitialized();
         String dataMd5 = md5(data);
         String payload = ctx.buildInput(appKey, dataMd5, t, api, version);
         log.info("70102 payload(前120字符)={}", payload.length() > 120 ? payload.substring(0, 120) : payload);
+        if (Boolean.getBoolean("sg.dump.sign")) {
+            log.info("70102 payload(FULL)={}", payload);
+            log.info("70102 JNI_STATE={}", com.taobao.search.jni.TaobaoJni.debugState());
+        }
         String effectiveRequestId = ctx.getRequestId() == null || ctx.getRequestId().isEmpty()
                 ? (requestId == null || requestId.isEmpty() ? "r_" + t : requestId) : ctx.getRequestId();
         DvmObject<?> ret;
@@ -916,14 +1091,14 @@ public class SecurityGuardEngine {
             doCommand(70103, new ArrayObject(DvmInteger.valueOf(vm, 0)));
             // 70102 arg2 必须是 DvmBoolean(false)：真机 dump 显示的空串形态经 A/B 实测会在
             // unidbg 内触发 native BackendException，不属于可用链路。
-            DvmObject<?> useWuaArg = DvmBoolean.valueOf(vm, false);
+            DvmObject<?> useWuaArg = DvmBoolean.valueOf(vm, Boolean.getBoolean("sg.use-wua-true"));
             ret = doCommand(70102, new ArrayObject(
                 new StringObject(vm, appKey),          // 0 appkey
                 new StringObject(vm, payload),         // 1 data(INPUT)
                 useWuaArg,                             // 2 useWua（默认 false；可切真机空串形态）
                 DvmInteger.valueOf(vm, 0),             // 3 env
                 new StringObject(vm, api),             // 4 api
-                new StringObject(vm, ctx.buildExtendParas()),  // 5 extendParas（原版 C0062.m202 URL 编码）
+                new StringObject(vm, System.getProperty("sg.extend-paras", ctx.buildExtendParas())),  // 5 extendParas（原版 C0062.m202 URL 编码）
                 ctx.getAuthCode() == null ? null : new StringObject(vm, ctx.getAuthCode()), // 6 authCode：默认 null；受控探针还原真机第6参
                 null,                                  // 7 signKey
                 ctx.getMiniWua() == null ? null : new StringObject(vm, ctx.getMiniWua()), // 8 miniWua：默认 null；受控探针可注入真机值
@@ -968,6 +1143,20 @@ public class SecurityGuardEngine {
 
     private void normalizeGst(Map<String, String> headers) {
         String gst = headers.get("x-gst");
+        LongWuaState longState = LongWuaState.fromSystemProperty();
+        // 长 wua 设备态模式下：x-gst 必须与 293B x-mini-wua / 285B riskWua / x-umt 同源，
+        // 即使 70102 当次产出了合法长度票据也不允许混用旧设备态。
+        if (longState != null) {
+            String configured = System.getProperty("sg.xgst", longState.getXGst());
+            if (configured != null && configured.matches("[A-Za-z0-9+/]+={0,2}")) {
+                if (!configured.equals(gst)) {
+                    log.info("[SG_GST] 长 wua 同源态: x-gst(len={}) -> 同源票据(len={})",
+                            gst == null ? -1 : gst.length(), configured.length());
+                }
+                headers.put("x-gst", configured);
+            }
+            return;
+        }
         // 合法：非空、长度 60、仅 base64 字符
         boolean legal = gst != null && gst.length() == 60
                 && gst.matches("[A-Za-z0-9+/]+={0,2}");

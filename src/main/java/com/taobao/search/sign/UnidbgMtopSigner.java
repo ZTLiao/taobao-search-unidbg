@@ -171,7 +171,11 @@ public class UnidbgMtopSigner implements MtopSigner {
                                     String data, String token, String cookie, SignContext ctx) {
         SignContext c = ctx == null
                 ? new SignContext("", "", "", "", "", "", "27", "", "") : ctx;
-        if (nativeUmt != null) c.withUmt(nativeUmt);
+        LongWuaState longState = LongWuaState.fromSystemProperty();
+        // 长 wua 同源态下 x-umt / form.umt / data.riskControlInfo.umidToken 必须统一取
+        // 同源设备画像 umt（state40 内嵌的 24B umt）；22302 UMID 派生的 nativeUmt 是
+        // 32 位 hex 会话态，采纳它会让 x-sign 内嵌 40B state 块与设备态脱节。
+        if (longState == null && nativeUmt != null) c.withUmt(nativeUmt);
         String requestId = c.getRequestId() == null || c.getRequestId().trim().isEmpty()
                 ? "r_" + t : c.getRequestId();
         Map<String, String> headers = engine().sign(api, version, data, requestId, t, c);
@@ -179,7 +183,11 @@ public class UnidbgMtopSigner implements MtopSigner {
             throw new IllegalStateException("unidbg 70102 签名返回空，请查看探针日志");
         }
         Map<String, String> result = new java.util.LinkedHashMap<String, String>(headers);
-        if (nativeUmt != null) {
+        if (longState != null) {
+            result.put("umt", longState.getXUmt());
+            result.put("x-umt", longState.getXUmt());
+            result.put("_umt_source", "long-wua-coherent");
+        } else if (nativeUmt != null) {
             result.put("umt", nativeUmt);
             // 22302 已由 SVC 返回服务端派生/受控 token；70102 的原始输出仍可能是 UTDID。
             result.put("x-umt", nativeUmt);
@@ -197,9 +205,22 @@ public class UnidbgMtopSigner implements MtopSigner {
         lastSgextDiagnostics = result.get("_sgext_diagnostics");
         Map<String, Object> health = SignHealth.check(result);
         result.put("_sign_health", String.valueOf(health.get("reason")));
+        if (Boolean.getBoolean("sg.dump.sign")) {
+            try {
+                java.util.Map<String, Object> dbg = new java.util.LinkedHashMap<String, Object>(result);
+                dbg.put("_api", api);
+                dbg.put("_t", t);
+                dbg.put("_data", data);
+                dbg.put("_payload_tail", c.buildInput("21646297", "", t, api, version));
+                java.nio.file.Files.write(java.nio.file.Paths.get("target/spring-sign-last.json"),
+                        com.alibaba.fastjson.JSON.toJSONString(dbg, true).getBytes("UTF-8"));
+            } catch (Exception ignored) { }
+        }
         if (!Boolean.TRUE.equals(health.get("healthy"))) {
-            log.warn("unidbg 产出非法 native 签名 reason={} —— {}",
-                    health.get("reason"), health.get("hint"));
+            log.warn("unidbg 产出非法 native 签名 reason={} x-sign.len={} x-sign.head={} —— {}",
+                    health.get("reason"), result.get("x-sign") == null ? 0 : result.get("x-sign").length(),
+                    result.get("x-sign") == null ? "" : result.get("x-sign").substring(0, Math.min(24, result.get("x-sign").length())),
+                    health.get("hint"));
         }
         log.info("unidbg 签名完成 api={} utdid.len={} deviceId.len={} x-sign.len={} sgext.len={} wua.len={}",
                 api, c.getUtdid().length(), c.getDeviceId().length(),

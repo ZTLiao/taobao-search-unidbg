@@ -68,6 +68,12 @@ public class ImageSearchService {
     @Autowired(required = false)
     private LoginSession loginSession;
 
+    @Autowired(required = false)
+    private LoginService loginService;
+
+    @Autowired(required = false)
+    private H3ImageSearchClient h3ImageSearch;
+
     /** App 原生图搜必须用私有签名；默认 unidbg，可切 rpc。 */
     @Value("${image.sign-backend:unidbg}")
     private String imageSignBackend;
@@ -124,6 +130,12 @@ public class ImageSearchService {
         m.put("maxDimension", maxDimension);
         m.put("pageSizeLimit", 60);
         m.put("loginRequired", true);
+        m.put("loginComplete", loginSession != null && loginSession.hasCompleteLogin());
+        m.put("cookieKeys", loginSession == null ? java.util.Collections.emptyList() : loginSession.cookieKeys());
+        com.taobao.search.sign.LongWuaState longState =
+                com.taobao.search.sign.LongWuaState.fromSystemProperty();
+        m.put("longWuaState", longState == null ? "disabled" : longState.identitySummary());
+        m.put("longWuaXT", longState == null ? "" : longState.getXT());
         return m;
     }
 
@@ -141,7 +153,31 @@ public class ImageSearchService {
             }
             return visualImage.search(base64);
         }
+        // h3=纯服务端 H3 通道：与已验签通过的 smssend/smslogin 完全同源，
+        // 复用持久化登录授权 + 209B 原生 AVMP 长 wua，避免 HTTP/1.1 代理/VPN 前置拦截。
+        if ("h3".equalsIgnoreCase(protocol) || "h3".equalsIgnoreCase(imageTransport)) {
+            ApiResponse authFail = ensureCachedAuth("h3-pure-server");
+            if (authFail != null) return authFail;
+            String fileB64 = null;
+            if ((req.getImageBase64() == null || req.getImageBase64().isEmpty())
+                    && req.getImagePath() != null && !req.getImagePath().isEmpty()) {
+                fileB64 = encodeFile(req.getImagePath());
+                if (fileB64 == null) return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH,
+                        "h3-pure-server", "本地图片读取失败：检查 image.allowed-dir、路径和文件大小");
+            }
+            ApiResponse h3 = h3ImageSearch.search(req, fileB64);
+            if (!h3.isSuccess() && isSessionExpired(h3)) {
+                if (loginSession != null) loginSession.invalidateAuth("H3 图搜网关报告授权过期");
+                LoginService.LoginResult relogin = reloginForImageSearch();
+                if (relogin != null && relogin.loggedIn) {
+                    return normalize(h3ImageSearch.search(req, fileB64), req);
+                }
+            }
+            return normalize(h3, req);
+        }
         if ("app-business".equalsIgnoreCase(protocol)) {
+            ApiResponse authFail = ensureCachedAuth("app-business");
+            if (authFail != null) return authFail;
             String fileBase64 = null;
             if ((req.getImageBase64() == null || req.getImageBase64().isEmpty())
                     && req.getImagePath() != null && !req.getImagePath().isEmpty()) {
@@ -149,7 +185,16 @@ public class ImageSearchService {
                 if (fileBase64 == null) return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH,
                         "app-business", "本地图片读取失败：检查 image.allowed-dir、路径和文件大小");
             }
-            return imageBusiness.search(req, fileBase64);
+            ApiResponse business = imageBusiness.search(req, fileBase64);
+            if (!business.isSuccess() && isSessionExpired(business)) {
+                if (loginSession != null) loginSession.invalidateAuth("图搜网关报告会话失效");
+                LoginService.LoginResult relogin = reloginForImageSearch();
+                if (relogin != null && relogin.loggedIn) {
+                    ApiResponse retry = imageBusiness.search(req, fileBase64);
+                    return normalize(retry, req);
+                }
+            }
+            return business;
         }
         Map<String, Object> biz;
         try {
@@ -177,11 +222,23 @@ public class ImageSearchService {
             return normalize(nativeResult, req);
         }
         boolean hasRequestCookie = req.getCookie() != null && !req.getCookie().trim().isEmpty();
-        if (loginSession != null && !hasRequestCookie && !loginSession.hasCookie()) {
-            return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH, backend,
-                            "图搜需要登录：当前请求和服务端会话均未提供 Cookie")
-                    .withDiagnostics("LOGIN_REQUIRED", "none", 0,
-                            "本地检查未通过，未向网关发送图搜请求。请完成官方登录授权后重试。",
+        if (!hasRequestCookie) {
+            ApiResponse authFail = ensureCachedAuth(backend);
+            if (authFail != null) return authFail;
+        }
+        // 长 wua 与设备画像必须同源；错配时 fail-fast，避免把已知污染的请求发给网关放大风控。
+        try {
+            String activeProfile = System.getProperty("sg.device.profile",
+                    System.getProperty("device.profile", ""));
+            String umt = human == null ? "" : human.sessionUmt();
+            String utdid = human == null ? "" : human.sessionUtdid();
+            String deviceId = human == null ? "" : human.sessionDeviceId();
+            com.taobao.search.sign.LongWuaState.requireCoherent(
+                    activeProfile, umt, utdid, deviceId);
+        } catch (IllegalStateException e) {
+            return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH, backend, e.getMessage())
+                    .withDiagnostics("DEVICE_STATE_MISMATCH", "none", 0,
+                            "本地同源性检查未通过，未向网关发送图搜请求：" + e.getMessage(),
                             null, null);
         }
         // 手工链路补 App WebView 的 x5secdata 等验证 Cookie，可与登录 Cookie 同发。
@@ -198,7 +255,62 @@ public class ImageSearchService {
         ApiResponse r = mtop.callApp(TaobaoConstants.API_IMAGE_SEARCH,
                 TaobaoConstants.API_IMAGE_SEARCH_VERSION, biz, backend,
                 req.isHuman(), req.getToken(), injectCookie);
+        if (!r.isSuccess() && isSessionExpired(r)) {
+            // 缓存授权过期：清空磁盘/内存缓存 -> 自动重新登录 -> 用新授权重试一次图搜。
+            if (loginSession != null) loginSession.invalidateAuth("图搜网关报告登录授权过期: " + r.getRet());
+            LoginService.LoginResult relogin = reloginForImageSearch();
+            if (relogin != null && relogin.loggedIn) {
+                ApiResponse retry = mtop.callApp(TaobaoConstants.API_IMAGE_SEARCH,
+                        TaobaoConstants.API_IMAGE_SEARCH_VERSION, biz, backend,
+                        req.isHuman(), req.getToken(), injectCookie);
+                return normalize(retry, req);
+            }
+            if (relogin != null && relogin.smsSent) {
+                return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH, backend,
+                                "AUTH_EXPIRED_SMS_REQUIRED::缓存授权已过期，已重发短信验证码")
+                        .withDiagnostics("AUTH_EXPIRED", "none", 1,
+                                "缓存登录授权已过期。已向缓存手机号重新发送短信验证码（smsSid="
+                                        + relogin.smsSid + "），请调用 /api/login/confirm 提交 code 后重试图搜。",
+                                null, null);
+            }
+        }
         return normalize(r, req);
+    }
+
+    /** 图搜前确认持久化缓存授权有效；已过期则重登，需要验证码时返回可操作诊断。 */
+    private ApiResponse ensureCachedAuth(String backend) {
+        if (loginSession == null || loginSession.hasCompleteLogin()) return null;
+        LoginService.LoginResult relogin = reloginForImageSearch();
+        if (relogin != null && relogin.loggedIn) return null;
+        if (relogin != null && relogin.smsSent) {
+            return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH, backend,
+                            "AUTH_EXPIRED_SMS_REQUIRED::缓存登录授权已过期，需重新验证")
+                    .withDiagnostics("AUTH_EXPIRED", "none", 0,
+                            "缓存登录授权已过期。已向缓存手机号重新发送短信验证码（smsSid="
+                                    + relogin.smsSid + "），请调用 /api/login/confirm 提交 code 后重试图搜。",
+                            null, null);
+        }
+        String ret = relogin == null ? "LOGIN_REQUIRED" : String.valueOf(relogin.ret);
+        return ApiResponse.fail(TaobaoConstants.API_IMAGE_SEARCH, backend,
+                        "图搜需要完整登录态（cookie2 + unb）：缓存授权不可用或已过期")
+                .withDiagnostics("LOGIN_REQUIRED", "none", 0,
+                        "自动重新登录失败：" + ret + "。请完成官方登录授权或注入完整 Cookie 后重试。",
+                        null, null);
+    }
+
+    private LoginService.LoginResult reloginForImageSearch() {
+        if (loginService == null) return null;
+        return loginService.reloginIfExpired("图搜登录态校验失败", null);
+    }
+
+    private static boolean isSessionExpired(ApiResponse r) {
+        if (r == null || r.isSuccess()) return false;
+        String g = r.getGatewayRet() == null ? "" : r.getGatewayRet().toUpperCase(Locale.ROOT);
+        if ("SESSION_EXPIRED".equals(g) || "LOGIN_REQUIRED".equals(g)) return true;
+        String ret = String.valueOf(r.getRet() == null ? "" : r.getRet()).toUpperCase(Locale.ROOT);
+        return ret.contains("SESSION_EXPIRED") || ret.contains("SESSION_INVALID")
+                || ret.contains("LOGIN_EXPIRED") || ret.contains("LOGIN_SESSION_EXPIRED")
+                || ret.contains("TOKEN_EXPIRED");
     }
 
     /**

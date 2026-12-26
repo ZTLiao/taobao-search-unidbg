@@ -6,10 +6,13 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * MTOP H5 会话 / token 管理器。
@@ -31,6 +34,10 @@ public class MtopTokenManager {
 
     public static final String CK_TOKEN = "_m_h5_tk";
     public static final String CK_TOKEN_ENC = "_m_h5_tk_enc";
+
+    /** bixi 惩罚挑战 Cookie（x5secdata Max-Age=20）不能进长期 jar，否则后续请求持续带着惩罚态。 */
+    private static final Set<String> TRANSIENT_PUNISH_COOKIES =
+            new LinkedHashSet<String>(Arrays.asList("x5secdata", "x5step", "bx-uuid", "bxuuid"));
 
     @Value("${mtop.token-ttl-seconds:600}")
     private long ttlSeconds;
@@ -85,6 +92,15 @@ public class MtopTokenManager {
                 String k = first.substring(0, eq).trim();
                 String v = first.substring(eq + 1).trim();
                 if (k.isEmpty() || v.isEmpty()) continue;
+                if (TRANSIENT_PUNISH_COOKIES.contains(k.toLowerCase(Locale.ROOT))) continue;
+                java.util.regex.Matcher ma = java.util.regex.Pattern
+                        .compile(";\\s*max-age\\s*=\\s*(\\d+)")
+                        .matcher(sc.toLowerCase(Locale.ROOT));
+                if (ma.find()) {
+                    try {
+                        if (Long.parseLong(ma.group(1)) <= 60L) continue;
+                    } catch (NumberFormatException ignored) { }
+                }
                 if (CK_TOKEN.equals(k) && !v.equals(jar.get(k))) tokenChanged = true;
                 jar.put(k, v);
             }
@@ -104,7 +120,12 @@ public class MtopTokenManager {
                 for (String part : ck.split(";")) {
                     String p = part.trim();
                     int eq = p.indexOf('=');
-                    if (eq > 0) jar.put(p.substring(0, eq).trim(), p.substring(eq + 1).trim());
+                    if (eq > 0) {
+                        String k = p.substring(0, eq).trim();
+                        if (!TRANSIENT_PUNISH_COOKIES.contains(k.toLowerCase(Locale.ROOT))) {
+                            jar.put(k, p.substring(eq + 1).trim());
+                        }
+                    }
                 }
             }
             if (notEmpty(tk)) {

@@ -16,6 +16,8 @@ public class ImageSearchRequest {
     // ===== BYO 合法凭据（可选）=====
     private String token;
     private String cookie;
+    /** 官方验证完成后当次透传的短时效 x5secdata 挑战 Cookie，不写入持久化缓存。 */
+    private String challengeCookie;
 
     // ===== 原生拍立淘分页与场景 =====
     private int page = 1;
@@ -45,6 +47,8 @@ public class ImageSearchRequest {
     public void setToken(String token) { this.token = token; }
     public String getCookie() { return cookie; }
     public void setCookie(String cookie) { this.cookie = cookie; }
+    public String getChallengeCookie() { return challengeCookie; }
+    public void setChallengeCookie(String challengeCookie) { this.challengeCookie = challengeCookie; }
     public int getPage() { return page; }
     public void setPage(int page) { this.page = page; }
     public int getPageSize() { return pageSize; }

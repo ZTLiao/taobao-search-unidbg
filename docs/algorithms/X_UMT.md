@@ -64,7 +64,18 @@ java -cp "target/test-classes;target/classes;$(cat target/cp.txt)" \
 
 **定性**：`initUmidAndGetToken` 独立生成路径证伪；`x-umt` 正式依赖 = SG_NET 服务端 ck（`preferredUmt` → 22302）。生产代码固定采纳该 ck，不保留关闭开关；该边界按「用 SG_NET 服务端作为正式依赖」关闭，不再投入独立生成。
 
-## 5. 相关文件
+## 5. 最终生产链路定位（2026-12-26）
+
+- `x-umt` 与 `x-mini-wua` / `x-gst` 必须由**同一次 70102 调用**产出并与设备画像 `umt` 同源；
+  `H3ImageSearchClient`、`H3LoginReloginClient` 均固定 `PURE_FRESH=0 / SG_ROOTFS=true`，
+  确保 SG_NET 采纳的服务端 ck 与当前登录授权、209B 长 wua 一致。
+- 在线注册链路现包含两个 SG_NET 端点：`cdn.ynuf.aliapp.org/u6vr/g9m6/1gkepoi`（UMID ck）
+  与 `mum.alibabachengdun.com/repTg.json`（`dt` → `SG_INNER_DATA_AVMP`/`sdfsd-0`）；
+  两者均发送 3116B 加密硬件上报请求体，`ck`/`dt` 由服务端按设备身份签发。
+- 在 Spring 路径中再次确认 `SecurityGuardEngine.sign()` 每次 70102 前调用
+  `TaobaoJni.setPreferredUmt(ctx.getUmt())`，生产实测 `preferredUmtLen=32`、`x-umt` 32 hex。
+
+## 6. 相关文件
 
 | 路径 | 作用 |
 |---|---|

@@ -15,6 +15,9 @@ __pycache__/
 *.user
 .workbuddy/
 
+# Persistent login authorization cache (never commit session credentials)
+config/login-auth/
+
 # Local research captures (never commit real-device data)
 config/real-*.prop
 config/real-*.json
@@ -26,3 +29,6 @@ target/h3-client-pure-sim/
 tools/maven/
 tools/settings.xml
 vendor/unidbg/
+
+# Local research captures and probe outputs
+research/

@@ -4,25 +4,58 @@ metadata:
   name: taobao-search-config
   namespace: taobao-search
 data:
+  # ===== JVM 系统属性（-D...，供 unidbg / SG native / 设备画像使用）=====
+  # 与纯服务端 209B 原生长 x-mini-wua 验收链路严格同源：
+  #   -Dsg.rootfs=true 挂载在线 repTg/dt 换取的 SG_INNER_DATA_AVMP 资产；
+  #   -Dsg.buildprop / -Dsg.real.props 指向纯服务端 Pixel 2 build.prop；
+  #   -Dsg.fixed.* 固定时间/随机种子，保证容器可复现。
+  # 注意：容器工作目录为 /app，故所有相对路径均以 /app 为基准。
+  JAVA_OPTS: >-
+    -Xms512m -Xmx1024m
+    -Djava.security.egd=file:/dev/./urandom
+    -Ddevice.profile=/app/config/pure-server-device.json
+    -Dsg.device.profile=/app/config/pure-server-device.json
+    -Dsg.rootfs=true
+    -Dsg.rootfs.dir=/app/target/rootfs/default
+    -Dsg.buildprop=/app/config/pure-server-build.prop
+    -Dsg.real.props=/app/config/pure-server-build.prop
+    -Dsg.sgext.fields.config=/app/config/pure-server-sgext-fields.json
+    -Dsg.jni.missing=true
+    -Dsg.thread.dispatcher=true
+    -Dsg.umid.adopt-ck=false
+    -Dsg.fixed.time.ms=1798176000000
+    -Dsg.fixed.time.ns=1798176000000000000
+    -Dsg.fixed.monotonic.ns=123456789000000
+    -Dsg.fixed.random.seed=0x5eed1234
+    -Dsg.fixed.pid=2008
+    -Dsg.app-version=10.69.0
+    -Dmtop.app-version=10.69.0
+    -Dlogin.app-version=10.69.0
+    -Dlogin.umid-native-init=false
+    -Dsg.dump.sign=true
+
   # ===== Spring Boot 启动参数（等价于 java -jar ... --key=value）=====
-  # 默认 app 模式：acs app 网关 + 本地 unidbg 私有签名（随包 APK/SO，无需外部桥接）。
-  # 注意：login.transport 必须是 http；native 依赖 frida bridge 的 /api/search/native。
-  # 注意：image.transport 必须是 http；默认 auto 在 bridge 在线时会自动走原生栈，不再是纯服务端。
-  # 切换模式见 deploy/README.md「运行模式与启动参数」，改这里后 rollout restart。
+  # 关键：登录与图搜必须走纯服务端 H3 通道（image.transport=h3）。
+  # HTTP/1.1 的 prelogininfo / autologin 与图搜会被网关判 SIGNATURE_REJECTED /
+  # FAIL_SYS_USER_VALIDATE（代理/VPN 前置拦截），因此 login.transport 与
+  # image.transport 都必须为 h3；H3LoginReloginClient 与 H3ImageSearchClient
+  # 会复用同一条 209B 长 wua + 持久化登录授权链路。
   APP_ARGS: >-
     --server.port=9090
     --mtop.protocol=app
     --mtop.gateway=https://acs.m.taobao.com/gw/
     --mtop.app-key=21646297
-    --mtop.ttid=231200@taobao_android_10.69.10
+    --mtop.ttid=231200@taobao_android_10.69.0
     --search.sign-backend=unidbg
     --login.sign-backend=unidbg
-    --login.transport=http
+    --login.transport=h3
     --image.provider=mtop
     --image.sign-backend=unidbg
-    --image.transport=http
+    --image.transport=h3
     --unidbg.enabled=true
     --image.allowed-dir=/tmp/tb_img
+    --login.cookie-file=/app/config/login-auth/cookies.txt
+    --login.auth-file=/app/config/login-auth/auth.json
 
   # ===== 非敏感配置覆盖（挂载到 /etc/taobao-search/application.yaml）=====
   application.yaml: |
@@ -32,4 +65,5 @@ data:
     image:
       allowed-dir: /tmp/tb_img
     login:
-      persist: false
+      cookie-file: /app/config/login-auth/cookies.txt
+      auth-file: /app/config/login-auth/auth.json

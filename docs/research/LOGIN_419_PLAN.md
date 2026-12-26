@@ -464,7 +464,7 @@ python tools/probe_sms_server_only.py --send
 ### 2026-12-20 决定性对照：真机自身请求重放也 ILEGAL，根因不是 sgext（推翻长期假设）
 真机恢复在线（ADB `192.168.13.1:38577`、frida-server 17.2.16、淘宝 PID 28048），
 用 Frida `rpc_sign_bundle.js` 在真机 App 内真实触发了 `mtop.alibaba.havana.login.smssend`
-短信登录，手机 `15651173020` 实际收到验证码（"验证码已发送到 156 5117 3020，15分钟内填写有效"），
+短信登录，手机 `<手机号>` 实际收到验证码（"验证码已发送到 156 5117 3020，15分钟内填写有效"），
 证明真机请求被网关接受。随后做了三组重放对照，全部 `HTTP 200 + FAIL_SYS_ILEGEL_SIGN`：
 
 1. `sgext_decisive_test.py native70102`：真机裸调 70102 产 20 字段 sgext(956B)+真机 x-sign+当前 t → ILEGAL。

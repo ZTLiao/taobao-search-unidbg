@@ -965,3 +965,178 @@ python tools/xsign/prog_holdout_audit.py --prog target/xsign-prog-quad4.json    
 资产横向核对：六份 PROG（full16 / finalT / chk3 / f9660 / quad4 / c434-finalT）的 `TBL` 完全相同（768B，sha256 `ee30a29244…`，base `0x41fd4000`），差异只在 `XTMPL` 与 PROG 本体。因此 `c434-finalT` 在别的静态态 0/13 不是查表差异，而是 PROG 把 `A==B==C` 的中间量与分支折叠成了 finalT 现场常量——**13 个动态字符并非 c434 的纯函数，仍耦合抽取现场白盒运行态**。
 
 修正此前表述（§11/续：“这些动态字符现在真正是 c434 的纯函数”）：只在同一静态态的 A/B/C 内成立；跨静态态不成立。要泛化必须做完整符号表达式传播（把静态态也作为显式输入）或恢复 AVMP trace 做多路切片；现有 dump/trace（`target/avmp-miku*`、`target/avmp-symbolic-slice*`、`target/xsign-prog-*` 以外的中间件）已被 `mvn clean` 清理，需按 `avmp_guided_replay.py` / `avmp_symbolic_slice3.py` 流程重采后才能重抽。
+
+## 2026-12-25 AVMP dump 探针重写（Stage 1 完成）
+
+原 `SgAvmpDumpProbe` 与 `tools/avmp_ref/` 已随清理丢失，本轮重写第一阶段探针 `src/test/java/com/taobao/search/sign/AvmpDumpProbe.java`（纯本地，不发包、不发短信）：
+
+- `SecurityGuardEngine` 增加只读访问器 `emulator()` / `module()` 供探针挂钩。
+- 在 `so+0x1867e4`（outer tail）与 `so+0x187608`（inner tail）各挂一个 CodeHook；每命中一步记录 `fid = u16(x21+0x10)`、`handler = *(u64*)(x23+8*fid)`、x21/x23/x25/x27/sp、x0..x30 到 `seq.jsonl`。
+- 支持捕获窗口 `-Dsg.avmp.start` / `-Dsg.avmp.max` 与逐步快照 `-Dsg.avmp.snap=true`：`steps.bin` 定长 12800B/步（x25 0x1000 + x27 0x1000 + x21 0x100 + GPR31*8 + sp8 + stack(sp-0x400) 0x1000），按页边界读取未映射补零。
+- `meta.json` 记录 moduleBase(0x40004000) / moduleSize / 两侧命中数 / 布局。
+
+冒烟验证（纯服务端 smssend 数据）：
+
+```bash
+java -cp "target/test-classes;target/classes;$(cat target/cp.txt)"   -Dexport.profile=config/pure-server-device.json -Dexport.data=target/pure-server-data-sim.json   -Dsg.avmp.start=100 -Dsg.avmp.max=5 -Dsg.avmp.snap=true -Dsg.avmp.out=target/avmp-dump2-snap   com.taobao.search.sign.AvmpDumpProbe
+```
+
+- 实测一次完整 70102 的 tail 命中约 124 万~189 万次（每次运行随线程调度波动），`signMs≈17~32s`；窗口 100..104 成功落盘 `seq.jsonl`(5 步，31 GPR) + `steps.bin`(64000B=5×12800) + `meta.json`。
+- 样例 step0: `tail=0x1867e4 fid=539 handler=0x4017e1f4 x21=0x40c56db0`；handler 落在模块代码段（rel≈0x17a1f4），与历史 trace 的 handler 地址区间一致。
+
+**下一步（Stage 2）**：写新 converter 与本机 Unicorn(Python 2.1.4) 离线 VM 重放 handler（替代丢失的 `tools/avmp_ref`），按 `seq/steps` 还原并输出指令级 trace；随后接 `tools/xsign/avmp_symbolic_slice3.py` 做完整符号传播。
+
+## 2026-12-25 续：Stage 2 离线重放 60/60 全对齐（研究物移入 research/）
+
+- 探针 `AvmpDumpProbe.java` 与重放器 `avmp2_replay.py` 已移入 gitignored 的 `research/src|tools/`（`research/README.md` 有复现命令），不再留在 `src/test`、`tools/xsign`，不会被误提交；`mvn test-compile` 仍通过。
+- **根因（step 53 失步）**：SVC 页里的被调入口不全是 `svc #imm; ret`，还有 `Arm64Hook` 生成的包装函数（压栈、sp-0x10、`svc` 后读栈跳转）。旧重放在 `stub+4` 硬写 `ret` 直接回 LR，漏了包装函数收尾的 `add sp,#0x10`，sp 偏低 0x10 导致后续 epilogue 读错栈槽。
+- **修复**：探针在 `svc #imm` 处挂 pending，下一条指令（`stub+4`，即 Java `Svc.handle`/`Arm64Hook.handle` 返回后）记录 `pgpr`（x0..x30）、`psp`、`ptpidr`、栈窗 `pstackBase/pstack`（sp 上下 0x100B）、`ret` 到 `svc.jsonl`；重放命中 SVC 时整份移植该现场，再让包装代码自然执行。同时回放 `syscalls.jsonl` 的真实 mmap/munmap/gettimeofday/clock_gettime 结果、`seq.jsonl` 的 tpidr，并比对 steps.bin 四窗（x25/x27/x21/stack）。
+- **验收**（`research/avmp-dump2-w1`，`research/replay-w1.log`）：`SUMMARY hits=60/60 bad_fid=0 bad_handler=0 bad_gpr_steps=0 bad_sp=0 bad_x21=0 win_bad(x25,x27,x21,stack)=[0, 0, 0, 0]`。
+- **Stage 3 画像**（`research/w1-profile.json`）：60 步共 281,814 基本块 / 估算 1,661,277 指令；step 0..52 合计约 7.4 万条，**step 53 单步 157.5 万条（95%）**，热点块 `0x40171a58` 执行 212,011 次（惰性符号绑定循环）；逐指令 Python trace 覆盖该步不可行（2 分钟 237MB 仍未走出 step 53）。Stage 3 需选真正跑 VM 指令（x25 窗口读写）的区段做符号传播。
+- **Stage 3 起步（A/B 差分）**：`research/tools/avmp2_diff.py` 对同 `t=1798177753`、仅改 `data` 手机号的 A/B dump 逐 step 比对：60 步 `seq` 与 x25/x27/x21 窗口全同，仅 stack 窗固定 2~4 字节残留差异；同输入重跑亦逐字节一致（固定时钟/随机源生效）。结论：0..59 为输入无关的 AVMP 启动/惰性绑定段；Stage 3 需改从真正执行 VM opcode 且依赖请求数据的后段窗口切入（探针 memDump 触发点由 `n==0` 放宽到首记录步）。
+
+## 2026-12-25 续二：固定 pid 确定性、三路 1500 步重放与 s3p c434 PROG
+
+- **确定性**：`getpid`(syscall 172) 被 AVMP 运行态吸收为熵 → 新增 `-Dsg.fixed.pid=<n>` 固定返回；配 `-Dsg.thread.dispatcher=false` 后同输入两次运行 `seq.jsonl`/`steps.bin` md5 一致（`tmp-det-A2` vs `avmp-s3p-A`）。
+- **重放补齐**：post-callback `svc #0`（`x8==0 && x16==0x8888`）按 `svc_regctx[svc]` 恢复 x29/x30 并推进 syscall 流水；syscall/Svc handler 内存副作用以 `mw`/`rm` 记录（含 `swi!=0` 的 GetStringUTFChars 新缓冲），重放 `apply_mw` + `ensure_mapped` 回放。
+- A/B/C（pid=2008、t=1798177753、start=1156500、max=1500，仅 data 手机号不同）重放全部 1500/1500、四窗 0 偏差；A/B 差分仅 12 步（首 1088），差异点 `win.x25[0x10..0x1b]` = c434 的 word1。
+- `avmp2_replay.py --rec-trace` 输出 `{step,pc,m,o,w,l,s}` 指令 trace（延迟一行 flush 求寄存器写差、mem hook 记 l/s、store 值回读内存）；探针 `-Dsg.avmp.signinput` 落 `sign-input.json`（a1/appended/c434/x-sign 等），重跑 A 的 seq/steps md5 与采集一致。
+- 全窗口三路 trace 各 1,713,098 行（跳过 100..199 的 336 万条惰性绑定）；`avmp_symbolic_slice3.py`：align_errors=0、nodes=13,596、18 叶、nonce_candidates=2。
+- 唯一卡点是 13 个输出字符来自 `0x42054098` 的 base64 字母表查表（带 `addr_expr`）。把 sign 表(512B@0x41fd4000) 与字母表(64B@0x42054098) 合成 `research/signtab-padded.bin`（524,504B）后，`avmp_prog_extract.py --input-mode c434` 得 `research/s3p-prog-c434.json`：10,137 步、unsupported=0、A/B/C 各 13/13。
+- 留出审计（13 个 `target/*/sign-input.json`）：`same_static=0/0`、`cross_static=0/13`，`verdict=bounded_to_static_state_sample_folded`。结论：同静态态 A/B/C 内闭环，但静态态相关中间量仍被折叠；下一步采「静态态不同」的三路样本做多路切片，显式化运行时种子输入。
+
+## 2026-12-25 续三：切片器 STORE 污点修复、c434 PROG v2 与跨静态态边界（umt/ttid）
+
+- **初版 c434 PROG 留出失败**：补采同 `t=1798177753` 的 D/E/F 后，`research/s3p-prog-c434.json`（10,137 步）仅 A/B/C 13/13，D 1/13、E 0/13、F 1/13。重放 E dump 确认 1500 步对齐且 pc 序列与 A 全同（`dpc=0`）→ 非控制流分叉、非提取误差。
+- **根因（`avmp_symbolic_slice3.py` STORE_OPS）**：三路值相等就提前 `mem_store(addr,size,None,vals)` 丢弃源寄存器表达式。A/B/C 的进位位 `lsr w7,w11,31`(0x4018ed00) 恰为 1,1,1 被折常量；E 为 1,1,0 才保留。修复：`src in reg_expr` 时无论三路值是否相同都建 `mem` 节点承载表达式；否则值不等建叶、值相等才记常量。
+- **v2 资产**：全窗重切 `research/s3p-full-slice-v2.json`（1,713,098 条、align_errors=0、28,118 节点、18 叶）；抽取 `research/s3p-prog-c434-v2.json` **12,979 步**、unsupported=0、输入仍为 c434 四 words、A/B/C 13/13。
+- **留出复验**（`research/s3p-prog-c434-v2-audit.json`）：A–H、J 共 9/10 样本 `transform` 完整 102 字符一致（动态 13 位 13/13），覆盖不同 data、不同 t（F、H）及 utdid/deviceId 微调（J）；K（`config/simulated-device.json`）0/13。
+- **边界隔离**（`research/s3p-prog-c434-v2-boundary.json`）：P1 改 umt → 0/13；P2 改 ttid/appVersion → 0/13；P3 改 apdId → 13/13；P4 改 regid+sdkSessionTraceID → 13/13。K 切片 `research/s3p-slice-ABK.json` 输出锥新增 `0x40cfcce8..0x40cfcd0c` 36B 常量区（A/B 同、K 异，1080 步前写入）与 6 个堆指针叶。结论：x-sign 白盒变换 = f(c434, 静态态密钥(umt、ttid/appVersion 等派生))，v2 把该密钥折叠为常量；同 profile 家族下 c434 模式已可泛化（9/10）。
+- **下一步**：多设备静态态样本（同 profile 三路 + 异构 profile 三路）做多路切片，将 36B 静态密钥显式化为额外输入，或直接定位其由 profile 字段派生的算法；产出跨静态态 PROG 后回填 `pure_xsign_generator.transform`。
+
+## 2026-12-25 续四：跨静态态 PROG（`c434_state40`，14/14 全字符通过）
+
+- **切片器三路写记录修复（`tools/xsign/avmp_symbolic_slice3.py`）**：Unicorn CodeHook 仅在写寄存器值变化时记 `w`，三路 trace 某一路会缺条目（全 trace 685,040 条中 244 条长度不一致）；旧代码 `writes[s][0][2] if writes[s] else 0` 将缺失路径误判为 0（`orr x7,x19,x15` 期望 `0xa` 得 `0x0`）。新增 `write_val/write_vals`：缺失路径沿用目的寄存器旧值 `reg_val[d]`；目的寄存器集合取三路 `w` 并集 ∪ `reg_index(insn)`；LOAD 按 `[` 前全部目的寄存器逐个取值（`ldp` 两元素）；`eval_step("extract")` 先 `& MASK64` 再截位段（修 32 位 load 高位字节错成 0）；`b.` 条件分支只做跳过。重切 ABK（K 取 1080 步 trace）：`records=685040 align_errors=0 nodes=76833 tainted=76833 sym=154 nonce_candidates=19` → `research/s3p-slice-ABK-v2.json`。
+- **40B 静态态块与 9 敏感 word**：K 相对 A/B 的输出锥新增 `0x40cfcce8..0x40cfcd0c` 40B 区，其中偏移 0,4,8,12,16,20,24,32,36 共 9 个 word 敏感，偏移 28 恒为 `0x344a44a0` 不敏感。`research/tools/state_prog_probe.py` 以 `地址#旧值` 区分同地址多次 load，敏感度隔离：非敏感叶置 0 仍可复现、只留 9 个敏感 state 叶三路 A/B/K 输出仍全对（`JBlfOlV6LZyR9` / `BchH8weqqjq8d` / `Mr3ebrD7v8CE9`）。
+- **显式状态输入 PROG**：`research/tools/build_state_prog.py` 从 `s3p-slice-ABK-v2.nodes.json` 13 个输出节点求 cone，按叶来源分类（c434 `cidx`→`in`；TBL 范围 `addr_expr`→`memld`；状态区 9 敏感偏移→`state` 操作数；偏移 28 及非状态叶→`orr [0,0]`），裁剪 17,108→**17,089 步**，产出 `research/s3p-prog-c434-state40.json`（`input_mode=c434_state40`，含 `payload_template`、`payload_mask=5d4a`、`device_blob_prefix=9236b79e`、`device_blob_pad_nibble=d`、`state_len=40`、`state_input_slots`、`xtmpl`/`tbl`/`tbl_base`/`out`）。
+- **device_blob 公式（4 组静态态组合精确成立）**：`payload[26:70] = 9236b79e + state.hex()[1:] + 'd'`；76B normalized payload 布局 `[0:8] 6b360108cd34ef10 / [9] ba / [10] 00 / [11:21] nonce / [22:26] 00000507 / [26:70] device_blob / [70:72] 88d0 / [72:74] counter / [74:76] mask`。`pure_xsign_generator.py` 增加 `state_to_device_blob` 与 `input_mode=c434_state40` 分支（模板替换 device_blob → `apply_mask` → `encode_payload` → `out` 覆盖 13 个动态字符，x-sign 下标 15..27），并补 `mov/umulh/madd/msub/rbit/clz/rev/state` 等 PROG op 与 `transform(state=...)`。
+- **留出审计（14 样本）**：`research/s3p-state-map.json` 记录 14 样本 40B 状态块（baseline A–J/p3/p4；K=KK；P1=KA（umt 变）；P2=AK（ttid/appVersion 变））。命令
+  ```bash
+  python tools/xsign/prog_holdout_audit.py --prog research/s3p-prog-c434-state40.json \
+    --samples "research/sign-input-*.json" --state-map research/s3p-state-map.json \
+    --require-full --out research/s3p-prog-c434-state40-audit.json
+  # [AUDIT] same_static=14/14 cross_static=0/0 verdict=generalizes（每组 FULL 102/102）
+  ```
+  P1/P2 由 `AvmpDumpProbe` 重跑（`-Dsg.avmp.watch=0x40cfcce8:36/40`、`-Dsg.fixed.pid=2008`、`-Dsg.thread.dispatcher=false`、`-Dsg.avmp.signinput`），`x-sign` 与既有 `sign-input-probe-p*.json` 一致，`tmp-watch40-p{1,2}/watches.jsonl` 累加写重建 40B 块。
+- **CLI**：`python tools/xsign/pure_xsign_generator.py --sample <样本> --prog research/s3p-prog-c434-state40.json --state research/s3p-state-map.json`（`--state` 支持直接 hex / hex 文件 / 样本名映射 JSON），14 样本全部 `match=1`。
+- **40B 状态块派生**：已于后续「续五」闭环，见下文；`research/` 研究物继续 gitignore 不提交。
+
+## 2026-12-25 续五：40B 静态态块派生公式闭环（profile → state，14/14）
+
+- **trace 定位**：`research/s3p-full-trace-A.jsonl` 中 step 1069 是 40B 状态块写出口（`0x40cfcce8..0x40cfcd0c`），主要写入 `0x4018001c str w16,[x2,x5]`（line 1019646，`s=[[1087360268,4,26949]]`）与 `0x17fd08 str w1,[x19,x6]`；源缓冲 `0x40cfdb00..0x40cfdb33` 由 step 878/970/976/1064 构造，逐字节取最后一次写即可重建 40B 块。最终 dump 中该地址是指针/残留值，必须结合 trace 与离线重放取瞬时态。
+- **离线重放证据**（`research/tools/avmp2_replay.py`，`hits/... bad_fid=0 bad_handler=0 bad_gpr_steps=0 bad_sp=0 bad_x21=0`）：
+  - `--steps 963 --read-mem 0x40872f40:16` → `31302e36392e305e5e5e000000000000` = `"10.69.0^^^\0..."`，即 `appVersion` ASCII 取 10B、不足补 `^`。
+  - `--steps 968 --read-mem 0x40872f40:16` → `3ba0444a349440451b45000000000000`，即版本尾前 10B；`0x69` 由 step 976 写入 `0x40cfdb2a`。
+  - `0x406518c0..0x4065197f` 为 `umt` base64 解码出的 24B；`0x40187850 eor x16,x20,x5`（step 967）与 `rotl32(...,15)` 对应版本尾两组 4B 变换。
+- **派生公式**（A/K/P1/P2 四组静态态组合全部精确匹配 `research/s3p-state-map.json`）：
+  ```python
+  import base64
+
+  def rotl32(x: int, n: int) -> int:
+      return ((x << n) | (x >> (32 - n))) & 0xffffffff
+
+  K = 0x7658a4b8
+
+  def ver_tail(version: str) -> bytes:
+      s = version.encode("ascii")[:10].ljust(10, b"^")
+      c0 = rotl32(int.from_bytes(s[0:4], "little") ^ K, 15).to_bytes(4, "little")
+      c1 = rotl32(int.from_bytes(s[4:8], "little") ^ K, 15).to_bytes(4, "little")
+      return c0 + c1 + bytes([s[8] ^ c1[3], c1[3], 0x69])
+
+  def derive_state(umt: str, app_version: str) -> bytes:
+      return bytes.fromhex("ecf295") + base64.b64decode(umt) + ver_tail(app_version) + b"\x00\x00"
+  ```
+  - 布局：`state[0:3]=ecf295`（固定）、`state[3:27]=base64decode(umt)`（32 字符 → 24B）、`state[27:38]=ver_tail(appVersion)`（11B）、`state[38:40]=0000`（固定）。
+  - `appVersion="10.69.0"` → `s=b"10.69.0^^^"`，`ver_tail=3ba0444a349440451b4569`；`"10.69.10"` → `s=b"10.69.10^^"`，`ver_tail=3ba0444a34a340c59bc569`。
+  - `umt` 只控制 `state[3:27]`，`appVersion` 只控制 `state[27:38]`；`utdid/deviceId/apdId/sdkSessionTraceID/regid` 不参与（p3/p4 变更但状态块不变）。
+  - 排除的早期假设：md5/sha1/sha256/sha512/sha384、字段子集排列与常见分隔符、`zlib.crc32`/`adler32`、Java `String.hashCode` 直接派生；粗粒度前向污点因 origin 爆炸未采用，改用精确值反向切片。
+- **回填主入口**（`tools/xsign/pure_xsign_generator.py`）：新增 `derive_state40` / `version_tail` / `_resolve_profile_state` / `selfcheck_state40` 与常量 `STATE40_*`；CLI 新增 `--profile <device-profile.json>` 与 `--selfcheck-state40`，`input_mode=c434_state40` 的 state 解析优先级为 `--state` > `--profile` > bundle 自带 `umt/appVersion`。
+- **复验**：
+  ```bash
+  python -m py_compile tools/xsign/pure_xsign_generator.py
+  python tools/xsign/pure_xsign_generator.py --selfcheck-state40
+  # A/K/p1/p2 四组 match=1
+  python tools/xsign/prog_holdout_audit.py --prog research/s3p-prog-c434-state40.json \
+    --samples "research/sign-input-*.json" --state-map research/s3p-state-map.json \
+    --require-full --out research/s3p-prog-c434-state40-audit.json
+  # [AUDIT] same_static=14/14 cross_static=0/0 verdict=generalizes（FULL 102/102）
+  ```
+  14 样本用 `--profile` 自动派生（A–J/p3/p4 → profile-j；K → profile-p1 的 umt + `10.69.10`；p1 → profile-p1；p2 → profile-p2）逐样本 CLI 复验全部 `match=1`。
+- **残留边界**：`ecf295` 固定前缀与 `K=0x7658a4b8` 的更高层初始化来源未继续上溯 Java/native，但作为版本常量已足以精确复现 4 组静态态；`14100` 出口 IP 业务频控解除前的真机短信+识图链路仍未执行（不主动发短信/发包）。`research/` 全部继续 gitignore 不提交、不删除。
+
+## 2026-12-25 续六：Java/native 上溯 —— K 与 ecf295 的来源定界
+
+- **Java 侧注入边界（仅画像，不含密钥常量）**：
+  - `SecurityGuardEngine.configure(SignContext)`（`SecurityGuardEngine.java:891-893`）与 `sign()`（`:900-901`）：`TaobaoJni.configureDevice(ctx.getUtdid(), pkg, appVersion, sg.android-id)` + `TaobaoJni.setPreferredUmt(ctx.getUmt())`。
+  - `TaobaoJni.configureDevice`（`TaobaoJni.java:363-370`）只写静态字段 `deviceUtdid/devicePackage/deviceVersion/deviceAndroidId/deviceMac`，供 JNI 回调 `DeviceInfoCapturer.doCommandForString(23/122/123)` 读取；`appVersion` 另经 `SecurityGuardEngine.java:695` 的 10101 init `new StringObject(vm, appVersion)` 传入。
+  - `hookNativeTokenGetter()`（`SecurityGuardEngine.java:502-530`）把 `module.base + 0x10b554`（`sub_10B554`）替换为 SVC，返回 `TaobaoJni.preferredUmt()`，使 `x-umt` 与 70102 内的 UMID token 同源。
+  - 结论：Java 只向 native 提供 `umt` / `appVersion` / `utdid` / `pkg` 等画像值；40B 状态块的 `K` 与 `ecf295` 不由 Java 注入。
+- **native 侧常量落点（AVMP/SVM 立即数池）**：
+  - `K = 0x7658a4b8`：step 967 `0x401818f4 ldr x0, [x21, #8]` 从 SVM bytecode 立即数槽 `0x420925e8` 读入；同值以小端 `b8 a4 58 76` 明文出现在 A/K 两份 dump 的三处：`0x41607794`、`0x41722768`、`0x4204c768`。
+  - 版本尾 XOR 链：step 967 `0x40187850 eor x16,x20,x5`：`x20=0x362e3031`（`"10.6"` LE）^ `x5=0x7658a4b8` → `0x40769489`；`0x40182dcc orr x7,x19,x8` 得 `rotl32(0x40769489,15)=0x4a44a03b`，由 `0x40183d08 str w1,[x19,x6]` 写到 `0x40872f40`。
+  - 前缀 `ec f2 95`：源自 `0x95f2ec79`（bytes `79 ec f2 95`）`>> 8 = 0x95f2ec`。`0x95f2ec79` 由 step 841 `0x40187850 eor x16,x20,x5` = `0x90d2d669 ^ 0x05203a10` 得到，其中 `0x05203a10` 是 step 841 `0x401818f4 ldr x0,[x21,#8]` 的 AVMP 立即数；`0x90d2d669` 来自 step 840 `0x40178704 eor x3,x16,x2` = `0x90bf1d91 ^ 0x006dcbf8`（SVM 常量混淆链）。step 1069 `0x40174f94 lsr w12,w7,w3` → `0x4017db34 orr x4,x14,x17` 与 `umt` 解码首字节拼成 `0x2695f2ec`（A）/ `0xf395f2ec`（K）写入 `0x40cfcce8`。
+- **决定性对照（A vs K）**：A 的 `umt=JprKIFgt...`、`appVersion=10.69.0`；K 的 `umt=8zGNmp1w...`、`appVersion=10.69.10`。两份 dump 的 `0x420925d0..0x420925ef` 48B 与三处 K 常量位置逐字节完全一致 ⇒ `K` 与 `ecf295` 不随 Java 画像字段变化，是 SG `6.8.260901` 版本固化常量。
+- **native 代码缓存来源**：`research/avmp-s3p-A/syscalls.jsonl` 中 nr=222 `mmap` 返回 `0x41600000`(0x40000)、`0x416c0000`(0x80000)、`0x4203d000`(0xbf000)；nr=167 `mprotect` tag `53564d41` = `"SVM A"` 赋予可执行权限。明文 AVMP bytecode 由 native 初始化时解密展开到这些区域。`libsgmainso-6.8.260901.so` 中无明文 `b8 a4 58 76` / `79 ec f2 95`，但存在明文指令片段 `140270c6`（文件偏移 `0x2c65b8`）、`a4430600`（`0x2c3d64`），即加密主体在 .so 中、立即数池在运行时展开。
+- **上溯终点与结论**：`K` 与 `ecf295` 属 native 内置 SVM 常量，与 Java 入参无关；要脱离 native 运行态只能逆 .so 加密 SVM bytecode 段，性价比低。`STATE40_*` 常量 + `derive_state40(umt, appVersion)` 已把 Java 侧两个受控输入与 native 侧固化常量完整分离，14 样本仍 FULL 102/102 通过。
+
+## 2026-12-25 续七：.so 加密 SVM bytecode 段与解密时序定界
+
+- **映射核对**：dump `m0`（`0x40004000`，1,818,624B = 0x1bc000）与 `libsgmainso-6.8.260901.so` 前 0x1bc000 字节仅 **39B** 不同：`0x10b554` 8B（`ff0301d1fd7b01a9` → `e13e00d4c0035fd6`，即 `sub_10B554` SVC hook）与 `0x14e34c` 4B（`800100b4` → `c0035fd6` ret），其余 27 处 1B 在 `0x1bb078..0x1bbff0` 为 relro 清零。证实 module base `0x40004000` 与 .so 文件直接对应，且 K/前缀不是 Java 运行时 patch 进去的。
+- **加密存储段**：ELF PH3（`off=0x1bd800`、`vaddr=0x1c5800`、`filesz=0x12f410`、`memsz=0x145419`，RW）共 1.24MB，64KB 块熵 7.95~7.99，是加密的 SVM bytecode blob；.so 全文无明文 `b8 a4 58 76`（K）、`79 ec f2 95`（前缀 4B）。
+- **排除简单 XOR**：取明文 24B 窗口 `d8060000a4430600b8a45876140270c6231232ce0f200260`（来自 `0x41722750`），对 PH3 全 blob 做周期 1/2/4/8/16B XOR 密钥滑动匹配，**0 命中** ⇒ 非简单固定/周期掩码，为 SG 自研块/白盒加密；dump 中亦无 64B 连续 PH3 密文（运行时解密消费/覆写）。
+- **解密时序**：`research/s3p-full-trace-A.jsonl`（step 1156500 起）对 `0x41607794`/`0x41722768`/`0x4204c768`/`0x420925e8` 的 store 数为 0；写入 `m44`/`m52` 的 822/122 条 store 均为运行期指针/对象表（如 `0x404c69b8 str x11,[x14,#8]` 写 `0x40600270`）与状态构建。说明明文 SVM 常量在采样窗口之前的 SG 初始化阶段（10101/10102/10103）已由 native 解密展开到 `mmap` + `mprotect("SVM A")` 分配的代码缓存。
+- **上溯终点链**：Java 画像（`umt`/`appVersion`/`utdid`/`pkg`）→ `doCommandNative` → `.so` PH3 加密 SVM bytecode → native 初始化解密展开 → 明文立即数槽 `0x420925e8`（`K=0x7658a4b8`）/ `0x05203a10`（前缀 XOR 链）→ step 1069 的 40B 状态块。要离线恢复 K/前缀需逆 SG 白盒解密器，对 `derive_state40` 的 14/14 FULL 102/102 复现无增益；`research/` 继续 gitignored 不提交不删除。
+
+## 2026-12-25 续八：逆开 SVM bytecode 存储 —— 实为 14 段 zlib 流（非加密），K 与前缀立即数离线定位
+
+- **探针扩展（gitignored `research/src/com/taobao/search/sign/AvmpDumpProbe.java`）**：watch 记录增加 `lr`；新增 `-Dsg.avmp.trace-memcpy=<addr>` 在 memcpy 入口用 CodeHook 记录 `dst/src/len/lr` 到 `memcpy.jsonl`。复现：
+  ```bash
+  bash research/tools/build_probe.sh
+  java -cp "research/classes;target/classes;target/test-classes;$(cat target/cp.txt)" \
+    -Dexport.profile=research/profile-j.json -Dexport.data=target/pure-server-data-sim.json \
+    -Dsg.avmp.t=1798177753 -Dsg.avmp.start=1156500 -Dsg.avmp.max=1 \
+    -Dsg.avmp.watch=0x41607790:16,0x41722760:16,0x4204c760:16,0x420925e0:16 \
+    -Dsg.avmp.trace-memcpy=0x4046c148 -Dsg.avmp.snap=false \
+    -Dsg.fixed.pid=2008 -Dsg.thread.dispatcher=false \
+    -Dsg.avmp.out=research/tmp-memcpy-dec com.taobao.search.sign.AvmpDumpProbe
+  ```
+- **写入者定位**：`0x4046c148` 是 libc `memcpy` 入口（`mov x6,x0` + `ldp/stp`，m4），不是解密器；调用者 LR 为 `0x40151ca4`（SG 追加写）、`0x4059f1d4`、`0x4016af54`、`0x404cbe90`。`0x4059f1d4` 落在 m8，与 `target/classes/android/sdk23/lib64/libz.so` 仅 737B 重定位差异（含 `inflate`/`deflate`/`1.2.` 字符串）⇒ 它是 **libz.so 的 inflate** 内部调用 memcpy 写明文。memcpy 流水进一步给出 `hits=103367 dst=0x41606414 src=0x40cf59d0 len=15340 lr=0x4059f1d4`（覆盖 K）与 `hits=103882 dst=0x42040000 src=0x41716000 len=90824 lr=0x4016af54`（长度与解压流完全一致）。
+- **离线提取器（`research/tools/extract_svm_streams.py`，gitignored）**：扫描 `libsgmainso-6.8.260901.so` 中 zlib header（`78 9c/da/01/5e`，wbits=15），得到 **14 段非空解压流**，落盘 `research/svm-streams/stream-*.bin` + `index.json`。主解压流 **`@0x22ce54`**（`78 da`，解压 90,824B）：
+  - `K=0x7658a4b8`（`b8 a4 58 76`）4 处：`0xc768`、`0xd794`、`0xdd78`、`0xe338`；
+  - 指令窗口 `d8060000a4430600b8a45876140270c6` @ `0xc760`；
+  - 前缀 XOR 链立即数 `0x05203a10`（小端 `10 3a 20 05`）@ `0xdc48`。
+- **逐字节闭环**（`--verify-dump research/avmp-s3p-A` 全 OK）：dump `0x41722750`/`0x4204c750` → 流 `0xc750`；`0x41607780` → `0xd780`；`0x41722768`（K）→ `0xc768`；`0x41607794`（K）→ `0xd794`。地址差与流内偏移差严格一致，证明 SVM 代码缓存就是该 zlib 流的整体 memcpy 镜像。
+- **前缀链归位**：`0x95f2ec79 = 0x90d2d669 ^ 0x05203a10`，`0x90d2d669 = 0x90bf1d91 ^ 0x006dcbf8`（step 841/840 `eor`）；`0x90bf1d91` 来自 `ldr x5,[x16,x1]` 查表、`0x006dcbf8` 来自 `lsr x19,x2,x11`，二者为 AVMP 混淆链运行态值（不在静态流中），但 `0x05203a10` 已在流内定位且 A/K 前缀相同 ⇒ 整条前缀链为版本静态常量。
+- **上溯终点真正闭合**：`.so` 内 14 段 zlib 压缩流（非 AES/白盒加密）→ `libz.so inflate` → `memcpy` 到 mmap 代码缓存 → AVMP 立即数槽 `0x420925e8` 等 → step 1069 的 40B 状态块。`STATE40_*` 现可直接由离线解压流核验；14 样本仍 FULL 102/102。`research/` 继续 gitignored 不提交不删除。
+
+## 2026-12-25 续九：纯服务端 x-sign 失配根因 —— SG_NET UMID ck 覆盖 preferredUmt + 熵源未固定
+
+- **现象**：`PureServerSignExport` 长 wua 态（293B `x-mini-wua` / 940B `x-sgext` / 60B `x-gst` / 32B `x-umt`）产出的 `x-sign` 无法用 `derive_state40(profile.umt, appVersion)` + `research/s3p-prog-c434-state40.json` 复算；同输入两次导出还得到不同 `x-sign`。
+- **根因 A（熵源未固定）**：`PureServerSignExport` 未设置 `sg.fixed.time.ms/ns`、`sg.fixed.monotonic.ns`、`sg.fixed.random.seed`、`sg.fixed.pid`，unidbg 透传宿主机时钟/随机/JVM pid 进入 SG AVMP 熵池（与 `DeterministicARM64SyscallHandler.java:231-233` 已记录的 pid 吸收一致）。修复：在 `PureServerSignExport.java:104-121` 统一固定这组默认值（可被显式 `-Dsg.fixed.*` 覆盖），与 `AvmpDumpProbe` 同源。
+- **根因 B（UMID ck 覆盖设备 umt）**：`sg.thread.dispatcher=true` 时 70102 触发 UMID 初始化，`TaobaoJni.httpBridge`（`:1524-1533`）把 `http://cdn.ynuf.aliapp.org/u6vr/g9m6/...` 返回的 32 位 hex `ck` 直接写入 `preferredUmt`，覆盖 `configure()`/`long-wua-state` 注入的 32 字符 base64 设备 `umt`。SG_NET 的 `ck` 随服务端时间变化，每次都重写 AVMP 40B 状态块 `state[3:27]`，导致：
+  1. `x-sign` 内嵌 `state40` 与 `profile.umt` / `x-umt` / `data.riskControlInfo.umidToken` 三向脱节；
+  2. 每次 UMID 签发新 `ck` 就改变 `x-sign`，离线复算/PROG 对账不可能成立。
+  真机 `x-umt` 与 `derive_state40` 均为 32 字符 base64（24B），与 32 位 hex `ck` 不同源 ⇒ 采纳 `ck` 属错误形态。
+- **修复**：`TaobaoJni.httpBridge` 增加 `sg.umid.adopt-ck` 开关（默认 true 保持原行为），`PureServerSignExport` 默认显式关闭（`sg.umid.adopt-ck=false`），使 `preferredUmt` 始终等于 `profile.umt == longState.xUmt`。`tools/verify_pure_server_pipeline.py` 新增三向 umt 同源断言、`decode_sign_state40()` 从 `x-sign` 反解嵌入 40B 状态块断言 `[:37]` 与 `derive_state40(profile.umt, appVersion)` 一致、以及 round-1 同输入重复导出 `x-sign`/`x-sgext` 逐字节一致断言。
+- **验证**：`python tools/verify_pure_server_pipeline.py 3 <手机号>` → `3/3 offline rounds PASS, pre12 stable=c64ff695c17a27016ab9b7ee`；`PureServerSignExport` 同 t 两次运行 `x-sign` 完全一致。
+- **剩余边界**：`dispatcher=true` 长 wua 运行态的 AVMP 常量表 `tbl` 与短 wua `dispatcher=false` 提取的 `s3p-prog-c434-state40.json` 不同（模板 `[9]=ca`、版本尾 magic `0x6d`、OUT 13 字符仍有 12 字符偏差），长 wua 路径的完整纯 Python PROG 需另做三路符号切片；当前 Java 侧纯服务端链路已确定性且 umt/state 三向同源。
+
+## 2026-12-25 续十：识图搜索风控排查 —— 长 wua 复用性与跨设备身份混用
+
+- **长 wua 是否一次一密**：否。`config/long-wua-state.json`（`xT=1798186558`）的同一枚 293B `x-mini-wua` 在 `t=1798188650`（+35min，smssend）、`1798188708`（+36min，smslogin）、`1798190600`（+67min，smssend）三次均 `200 / SUCCESS / code=3000`；同一分钟 `1798190577` 自产长 wua 却 `419 FAIL_SYS_USER_VALIDATE`。结论：长 wua 非单次票据，但绑定设备 B 密钥态与时间窗（`xT`，服务端经 `repTg.json`/`data.json` 维护），跨设备拼接或陈旧态会被拒；识图搜索（Pailitao）比登录 API 风控更严，419 带 `bxpunish=1 / x5secdata / jcappuzzle` 属惩罚挑战。
+- **跨设备混用根因（本次修复）**：
+  1. 9090 进程 `-Dsg.device.profile=config/pure-server-device.json` + `-Dsg.long-wua-state=config/long-wua-state.json`（真机态）+ Spring `device.profile=config/simulated-device.json`，三套 utdid/umt 并存；且缓存登录 Cookie 对应的设备身份为 `gTaojMBzfNk+QNh7oA5BMhov / 2q0B2HhL...`，与纯服务端画像不同源。
+  2. `tools/pure_long_wua_state.py` 的 `x_umt` 由 HMAC 另造 24B，与 `profile.umt`、`state40[3:27]` 脱节；已改为 `x_umt = profile["umt"]` 并断言 `state40[3:27] == b64decode(profile["umt"])`。
+  3. `MtopHttpClient` `SignContext` 未设置 `pageId/pageName`，与 app 头 `x-page-url/x-page-name` 不一致；`UnidbgMtopSigner` 在长 wua 态下仍让 22302 `nativeUmt` 覆盖 `c.getUmt()`；`MtopTokenManager`/`LoginSession` 吸收 `x5secdata`（Max-Age=20）短效惩罚 Cookie 并长期缓存。
+- **修复**：`LongWuaState` 新增 `_profile/_profile_fingerprint` 绑定与 `validateProfile/requireCoherent/identitySummary`（别名路径按磁盘画像 umt 内容核对）；`MtopHttpClient` 统一 pageId/pageName、umt/x-umt、同源守卫、剥离惩罚 Cookie、命中 `bxpunish` 不自动重试并输出结构化诊断；`UnidbgMtopSigner` 长 wua 态禁止 `nativeUmt` 覆盖；`LoginSession` 支持 `-Dlogin.cookie-file` 启动恢复并严格校验 `cookie2+unb`；`ImageSearchService` 严格登录态与同源前置校验、`status()` 暴露 `loginComplete/longWuaState/longWuaXT`；`PureServerSignExport` 与 `tools/h3_image_search.py` 发包前 fail-fast 拒绝跨设备拼接；`tools/build_pure_server_data.py` 同步 `simulated-device.json/.properties` 消除第二套身份。
+- **验证**：`mvn -q -o test` 79 通过 0 失败 1 跳过（新增 `DeviceCoherenceTest` 4 项）；`python tools/verify_pure_server_pipeline.py 3 <手机号>` 3/3 PASS；重建 `config/login-device.json` 绑定缓存登录 Cookie 对应身份，9090 以 `-Dsg.device.profile=config/login-device.json -Dsg.long-wua-state=config/long-wua-state.json -Dlogin.cookie-file=target/smslogin-cookies.txt` 启动，`/api/image_search/status` 显示 `loginComplete=true / loggedIn=true / 25 cookieKeys / longWuaState profile=config/login-device.json umtPrefix=2q0B`。

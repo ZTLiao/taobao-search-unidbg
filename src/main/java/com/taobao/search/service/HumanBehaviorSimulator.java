@@ -27,17 +27,17 @@ import java.util.concurrent.ThreadLocalRandom;
 public class HumanBehaviorSimulator {
 
     /**
-     * 回退 UA 池：仅在画像缺失时使用。三个变体统一为 Pixel 2 / Android 8.1.0 /
-     * OPM1.171019.011（与 device.profile、fork 的 AndroidEnvironment 同源），
+     * 回退 UA 池：仅在画像缺失时使用。三个变体统一为纯模拟 Pixel 4 XL / Android 12 /
+     * SP1A.210812.016（与 device.profile、fork 的 AndroidEnvironment 同源），
      * 避免流转到 User-Agent 头的 Android 13/12、Pixel 7/SM-G9910/iPhone 标识。
      */
     private static final String[] UAS = {
-            "Mozilla/5.0 (Linux; Android 8.1.0; Pixel 2 Build/OPM1.171019.011; wv) AppleWebKit/537.36 "
-                    + "(KHTML, like Gecko) Version/4.0 Chrome/64.0.3282.137 Mobile Safari/537.36 TaobaoAndroid/10.69.10",
-            "Mozilla/5.0 (Linux; Android 8.1.0; Pixel 2 Build/OPM1.171019.011; wv) AppleWebKit/537.36 "
-                    + "(KHTML, like Gecko) Version/4.0 Chrome/66.0.3359.126 Mobile Safari/537.36 TaobaoAndroid/10.69.10",
-            "Mozilla/5.0 (Linux; Android 8.1.0; Pixel 2 Build/OPM1.171019.011; wv) AppleWebKit/537.36 "
-                    + "(KHTML, like Gecko) Version/4.0 Chrome/68.0.3440.91 Mobile Safari/537.36 TaobaoAndroid/10.69.10"
+            "Mozilla/5.0 (Linux; Android 12; Pixel 4 XL Build/SP1A.210812.016; wv) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Version/4.0 Chrome/98.0.4758.101 Mobile Safari/537.36 TaobaoAndroid/10.69.0",
+            "Mozilla/5.0 (Linux; Android 12; Pixel 4 XL Build/SP1A.210812.016; wv) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Version/4.0 Chrome/100.0.4896.79 Mobile Safari/537.36 TaobaoAndroid/10.69.0",
+            "Mozilla/5.0 (Linux; Android 12; Pixel 4 XL Build/SP1A.210812.016; wv) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Version/4.0 Chrome/102.0.5005.125 Mobile Safari/537.36 TaobaoAndroid/10.69.0"
     };
 
     /** BYO：可注入自持的合法设备身份（真机抓包值），留空则自动生成 */
@@ -130,7 +130,7 @@ public class HumanBehaviorSimulator {
             String ua = deviceProfile.appUa();
             if (notEmpty(ua)) return ua;
         }
-        return "MTOPSDK/3.1.1.7 (Android;8.1.0;google;Pixel 2) DeviceType(Phone)";
+        return "MTOPSDK/3.1.1.7 (Android;12;google;Pixel 4 XL) DeviceType(Phone)";
     }
 
     public String randomUtdid() { return generateUtdid(); }
@@ -155,7 +155,7 @@ public class HumanBehaviorSimulator {
             // ttid 只说明渠道/版本；设备 UA 仍应以模拟画像为准，避免被真机机型覆盖。
             String ua = deviceProfile == null ? "" : deviceProfile.appUa();
             sessionAppUa = notEmpty(ua) ? ua
-                    : "MTOPSDK/3.1.1.7 (Android;8.1.0;google;Pixel 2) DeviceType(Phone)";
+                    : "MTOPSDK/3.1.1.7 (Android;12;google;Pixel 4 XL) DeviceType(Phone)";
         }
     }
 
